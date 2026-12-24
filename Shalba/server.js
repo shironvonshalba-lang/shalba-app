@@ -2282,8 +2282,10 @@ const server = TLS_KEY && TLS_CERT
   ? https.createServer({ key: fs.readFileSync(TLS_KEY), cert: fs.readFileSync(TLS_CERT) }, handleRequest)
   : http.createServer(handleRequest);
 
-server.listen(PORT, () => {
-  console.log(`Shalba is running at ${TLS_KEY && TLS_CERT ? 'https' : 'http'}://localhost:${PORT}`);
+require('./store').ready.then(() => {
+  server.listen(PORT, () => {
+    console.log(`Shalba is running at ${TLS_KEY && TLS_CERT ? 'https' : 'http'}://localhost:${PORT}`);
+  });
 });
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
