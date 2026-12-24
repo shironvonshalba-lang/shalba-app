@@ -73,10 +73,9 @@ async function requestMediaPermission(kind) {
 
 function deviceAccessBox() {
   return h('div', { class: 'box' },
-    h('h3', {}, 'Camera, microphone and photos'),
-    h('p', { class: 'muted' }, 'Shalba asks for camera or microphone access only when you choose a call, camera or voice feature. Your browser or device may offer one-time or remembered access; change it later in its site permissions.'),
+    h('h3', {}, 'Microphone and photos'),
+    h('p', { class: 'muted' }, 'Shalba asks for the microphone only when you record a voice message. Your browser or device may offer one-time or remembered access; change it later in its site permissions.'),
     h('div', { class: 'row' },
-      btn('Check camera access', () => requestMediaPermission('camera')),
       btn('Check microphone access', () => requestMediaPermission('microphone'))),
     h('p', { class: 'muted' }, 'Photos and videos open in your device’s file/gallery picker when you tap an upload button. Browsers do not let websites keep permanent access to your entire gallery; choose files each time.'));
 }
@@ -123,6 +122,9 @@ async function api(url, { method = 'GET', body, file, retries = 0, timeoutMs = 0
   const headers = { 'X-Shalba': '1' };
   let payload;
   if (file) {
+    const purpose = new URL(url, location.origin).searchParams.get('purpose');
+    const limit = { avatar: 5, 'chat-image': 5, 'story-voice': 5, sticker: 12 }[purpose] || 40;
+    if (file.size > limit * 1024 * 1024) throw new Error(`That file is too big (limit ${limit} MB).`);
     headers['Content-Type'] = file.type || 'application/octet-stream';
     payload = file;
   } else if (body) {
@@ -283,8 +285,6 @@ function openPersonMenu(person) {
   const actions = [
     btn('View profile', () => { closeModal(); openProfile(username); }),
     friend && btn('Message', () => { closeModal(); openChat(username); }, 'primary'),
-    friend && btn('Voice call', () => { closeModal(); Calls.start(username, 'audio'); }),
-    friend && btn('Video call', () => { closeModal(); Calls.start(username, 'video'); }),
     friend && btn(friend.chat?.favorite ? 'Remove from favourites' : 'Add to favourites',
       () => setting('favorite', !friend.chat?.favorite)),
     friend && btn(friend.chat?.archived ? 'Unarchive chat' : 'Archive chat',
@@ -564,8 +564,6 @@ function renderOffline() {
 function signedOut() {
   stream?.close();
   stream = null;
-  Calls.hangUp();
-  GroupCalls.leave().catch(() => {});
   closeModal();
   stopRecording(false);
   state = null;
@@ -601,7 +599,6 @@ const ICONS = {
   friends: 'M10 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM3 21v-1a6 6 0 0 1 6-6h2a6 6 0 0 1 4 1.5M19 14v6M16 17h6',
   admin: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.500-1-8-4-8-9V6z',
   back: 'M19 12H5M11 18l-6-6 6-6',
-  call: 'M5 4h4l2 5-2.500 1.500a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z',
   video: 'M3 7a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM16 10l5-3v10l-5-3',
   background: 'M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM4 16l5-5 4 4 2-2 5 5M15 8.500h.01',
   plus: 'M12 5v14M5 12h14',
@@ -631,7 +628,7 @@ function iconBtn(name, label, action, cls = '') {
 // ------------------------------------------------------------- app frame ---
 
 const TITLES = {
-  chats: 'Shalba', call: 'Call', moments: 'Moment', discover: 'Discover', groups: 'Groups', friends: 'Mutuals',
+  chats: 'Shalba', moments: 'Moment', discover: 'Discover', groups: 'Groups', friends: 'Mutuals',
   me: 'You', profile: 'Profile', admin: 'Admin',
 };
 
@@ -652,6 +649,7 @@ function goTo(id) {
 }
 
 function render() {
+  queueMicrotask(showNotices);
   stopRecording(false); // leaving a screen cancels a recording, so nothing is sent by surprise
   const counts = tabCounts();
   // "long" is the desktop sidebar wording, "short" fits under an icon on a phone.
@@ -684,7 +682,6 @@ function render() {
     h('nav', { 'aria-label': 'Main' },
       h('div', { class: 'brand' }, h('img', { src: '/icons/icon-192.png', alt: '', width: 34, height: 34 }), 'Shalba'),
       tab('chats', 'Chats'),
-      tab('call', 'Call'),
       tab('moments', 'Moment'),
       tab('groups', 'Groups & communities', 'Groups'),
       tab('friends', 'Mutuals'),
@@ -694,7 +691,7 @@ function render() {
 
   chatParts = null;
   replyingTo = null;
-  const views = { moments: renderMoments, discover: renderDiscover, chats: renderChats, call: renderCalls, groups: renderGroups, friends: renderPeople, me: renderYou, profile: renderProfile, admin: renderAdmin };
+  const views = { moments: renderMoments, discover: renderDiscover, chats: renderChats, groups: renderGroups, friends: renderPeople, me: renderYou, profile: renderProfile, admin: renderAdmin };
   attempt(views[view])(main);
 }
 
@@ -931,7 +928,6 @@ function chatOptionsMenu(scope, id, displayName) {
         await refresh();
       } },
     ] : [
-      { id: 'voice', label: 'Start group voice chat', run: () => GroupCalls.join(id, displayName) },
     ]),
   ];
   const menu = h('div', { class: 'chat-options-menu', hidden: true });
@@ -1305,7 +1301,6 @@ async function renderChats(main) {
       chatAvatar,
       h('div', { class: 'grow chat-name' }, chatTitle,
         h('small', {}, h('span', { 'data-status': who }, friend.online ? 'online' : 'offline'), ' ', streakTag(friend.streak))),
-      iconBtn('call', 'Call', () => chooseCall(who), 'call-action'),
       chatOptionsMenu('direct', who, initialSettings.title || friend.name)),
     searchInput, pinnedBanner, feed,
     typing,
@@ -1701,15 +1696,36 @@ document.addEventListener('touchcancel', settleSwipe);
 
 // ------------------------------------------------------------ voice notes ---
 
+// Cleans up the sound where the phone supports it; the others ignore these wishes.
+async function openMicrophone() {
+  try {
+    return await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  } catch (error) {
+    if (error.name === 'NotAllowedError') throw new Error('Allow the microphone in your browser settings to record.');
+    return navigator.mediaDevices.getUserMedia({ audio: true });
+  }
+}
+
+// Opus at a higher bitrate where possible; iPhones record MP4 (AAC) instead.
+function newRecorder(stream) {
+  const mimeType = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4']
+    .find((type) => MediaRecorder.isTypeSupported?.(type));
+  try {
+    return new MediaRecorder(stream, { ...(mimeType ? { mimeType } : {}), audioBitsPerSecond: 128000 });
+  } catch {
+    return new MediaRecorder(stream);
+  }
+}
+
 async function toggleRecording(to, button, disappearAfter) {
   if (recorder) return stopRecording(true);
   if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
     throw new Error('Voice notes need HTTPS (or localhost) and a modern browser.');
   }
-  const audio = await navigator.mediaDevices.getUserMedia({ audio: true });
+  const audio = await openMicrophone();
   if (!chatParts || chatParts.username !== to || recorder) return audio.getTracks().forEach((t) => t.stop());
 
-  const media = new MediaRecorder(audio);
+  const media = newRecorder(audio);
   const chunks = [];
   const session = { media, send: false, disappearAfter };
   media.ondataavailable = (e) => chunks.push(e.data);
@@ -1848,45 +1864,6 @@ function renderPeople(main) {
   main.append(h('div', { class: 'page' }, btn('Discover new people', () => goTo('discover'), 'primary discover-link'), friendsPanel()));
 }
 
-function callActions(username) {
-  return [
-    btn('Voice', () => Calls.start(username, 'audio')),
-    btn('Video', () => Calls.start(username, 'video'), 'primary'),
-  ];
-}
-
-function chooseCall(username) {
-  const friend = friendOf(username);
-  if (!friend) return toast('Calls are available with friends only.');
-  openModal(
-    h('h2', {}, `Call ${friend.name}`),
-    h('p', { class: 'muted' }, 'Choose how you want to connect.'),
-    h('div', { class: 'row call-choices' },
-      btn('Voice', () => { closeModal(); return Calls.start(username, 'audio'); }),
-      btn('Video', () => { closeModal(); return Calls.start(username, 'video'); }, 'primary')),
-  );
-}
-
-function renderCalls(main) {
-  const friends = [...state.friends].sort((a, b) => Number(b.online) - Number(a.online)
-    || a.name.localeCompare(b.name));
-  const page = h('section', { class: 'page calls-page' },
-    h('div', { class: 'calls-heading' },
-      h('h1', {}, 'Call'),
-      h('p', { class: 'muted' }, 'Choose a friend, then start a voice or video call.')),
-    friends.length
-      ? h('div', { class: 'box calls-list' },
-        ...friends.map((friend) => personRow(
-          friend,
-          friend.online ? 'Online now' : 'Voice or video call',
-          callActions(friend.username),
-          () => chooseCall(friend.username))))
-      : h('div', { class: 'box calls-empty' },
-        h('h2', {}, 'Your call list is empty'),
-        h('p', { class: 'muted' }, 'Add a friend to start a voice or video call.'),
-        btn('Find people', () => goTo('friends'), 'primary')));
-  main.append(page);
-}
 
 // ----------------------------------------------------------------- nearby ---
 
@@ -1991,9 +1968,9 @@ function voiceRecorder() {
   const button = btn('', async () => {
     if (media) return media.stop();
     if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) throw new Error('Voice notes need HTTPS (or localhost) and a modern browser.');
-    const audio = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const audio = await openMicrophone();
     const chunks = [];
-    media = new MediaRecorder(audio);
+    media = newRecorder(audio);
     media.ondataavailable = (e) => chunks.push(e.data);
     const limit = setTimeout(() => media?.stop(), 60 * 1000);
     // Closing the box must also switch the microphone off.
@@ -2369,7 +2346,7 @@ function renderYou(main) {
   ];
 
   const settings = () => [
-    passwordBox(), secretKeyBox(), lockBox(),
+    usernameBox(), passwordBox(), secretKeyBox(), lockBox(),
     h('div', { class: 'box' },
       h('h3', {}, 'About me'),
       h('label', {}, 'Display name', name),
@@ -2385,8 +2362,6 @@ function renderYou(main) {
     privacyBox(), installBox(), notificationBox(),
     h('div', { class: 'box' },
       btn('Sign out', async () => {
-        Calls.hangUp();
-        await GroupCalls.leave();
         await removePushSubscription();
         await post('/api/logout');
         Object.keys(localStorage).filter((key) => key.startsWith('shalba-draft:') || key === 'shalba-open')
@@ -2439,6 +2414,38 @@ function privacyBox() {
       toast('Privacy saved');
       await refresh();
     }, 'primary'));
+}
+
+function usernameBox() {
+  const username = h('input', { placeholder: 'New username', autocomplete: 'off', autocapitalize: 'none', maxLength: 20, 'aria-label': 'New username' });
+  const password = passwordField({ autocomplete: 'current-password', placeholder: 'Current password' });
+  return h('div', { class: 'box' },
+    h('h3', {}, 'Change username'),
+    h('p', { class: 'muted' }, `You are @${state.me.username}. Your friends will be told about the change.`),
+    username, h('p', {}), password, h('p', {}),
+    btn('Change username', async () => {
+      const old = state.me.username;
+      const done = await post('/api/username', { username: username.value, password: password.value });
+      // Unsent words were saved under the old name.
+      try {
+        for (const key of Object.keys(localStorage)) {
+          if (!key.startsWith(`shalba-draft:${old}:`)) continue;
+          localStorage.setItem(key.replace(`:${old}:`, `:${done.username}:`), localStorage.getItem(key));
+          localStorage.removeItem(key);
+        }
+      } catch { /* storage is blocked */ }
+      location.reload();
+    }, 'primary'));
+}
+
+// "Someone changed their username", shown once, including to people who were away.
+function showNotices() {
+  const layer = document.getElementById('modal-layer');
+  if (!state?.notices?.length || !layer.hidden || document.getElementById('lock')) return;
+  const notices = state.notices;
+  state.notices = [];
+  openModal(h('h2', {}, 'Username changed'), notices.map((n) => h('p', {}, n.text)),
+    btn('OK', async () => { closeModal(); await post('/api/notices'); }, 'primary'));
 }
 
 function passwordBox() {
@@ -2741,7 +2748,6 @@ async function renderProfile(main) {
         h('p', { class: 'muted' }, `@${u} · ${status}`),
         h('div', { class: 'row' },
           relationButtons(person),
-          person.relationship === 'friend' && btn('Call', () => chooseCall(u), 'primary'),
           btn('Recommend', () => recommend(u)),
           btn('Report', () => reportDialog(u), 'quiet'),
           person.relationship === 'friend' && btn('Remove friend', confirmThen(`Remove @${u}?`, 'remove'), 'quiet'),
@@ -2856,8 +2862,13 @@ function connect() {
     toast(reason || 'You were signed out.');
   });
   on('refresh', () => refresh().catch(() => {}));
-  on('call', (event) => Calls.onEvent(event));
-  on('group-call', (event) => GroupCalls.onEvent(event));
+  on('renamed', ({ from, to }) => {
+    if (chatWith === from) {
+      chatWith = to;
+      if (chatParts?.username === from) chatParts.username = to;
+      try { localStorage.setItem('shalba-open', JSON.stringify({ type: 'direct', id: to })); } catch {}
+    }
+  });
   stream.onerror = () => {
     // EventSource reconnects on its own. Only check the session after a short
     // pause so a brief network blip does not force a full sign-out loop.
@@ -2934,7 +2945,7 @@ function lockBox() {
 // Locks again after a minute away (short trips to the photo picker do not count).
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { hiddenAt = Date.now(); return; }
-  if (state && lockInfo.enabled && Date.now() - hiddenAt > 60000 && !Calls.isActive()) {
+  if (state && lockInfo.enabled && Date.now() - hiddenAt > 60000) {
     showLock();
     post('/api/lock/now').catch(() => {});
   } else reconnect();
@@ -3035,8 +3046,6 @@ window.addEventListener('appinstalled', () => {
 });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 
-Calls.init({ api, clientId, toast, nameOf: (u) => friendOf(u)?.name || `@${u}` });
-GroupCalls.init({ api, clientId, toast, selfName: () => state?.me?.name || 'You' });
 start();
 function openGroup(id) {
   rememberChat();
