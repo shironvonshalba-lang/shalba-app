@@ -1133,3 +1133,6 @@ fieldset.privacy-choice { border: 1px solid var(--line); border-radius: 18px; pa
   nav { display: grid; grid-template-columns: repeat(5, 1fr); width: 100%; box-sizing: border-box; padding: .35rem .25rem calc(.35rem + env(safe-area-inset-bottom)); }
   nav button { min-width: 0; width: 100%; padding: .35rem 0; font-size: .72rem; border-radius: 999px; }
 }
+
+.composer { align-items: flex-end; }
+.composer textarea { field-sizing: content; height: auto; min-height: 42px; max-height: calc(5 * 1.4em + 1.2rem); line-height: 1.4; overflow-y: auto; }
