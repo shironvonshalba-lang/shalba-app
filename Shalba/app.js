@@ -979,11 +979,12 @@ function openChatListSettings(settingsUrl, scope) {
   openModal(
     h('h2', {}, 'Chat list settings'),
     h('p', { class: 'muted' }, 'Keep this conversation organised in your inbox.'),
+    h('div', { class: 'stack' },
     btn(settings.archived ? 'Unarchive chat' : 'Archive chat', () => update('archive', !settings.archived)),
     scope === 'direct' && btn(settings.favorite ? 'Remove from favourites' : 'Add to favourites',
       () => update('favorite', !settings.favorite), 'primary'),
     scope === 'direct' && btn('Mark as unread', () => update('unread', true)),
-    btn(settings.muted ? 'Unmute notifications' : 'Mute notifications', () => update('mute', !settings.muted)),
+    btn(settings.muted ? 'Unmute notifications' : 'Mute notifications', () => update('mute', !settings.muted))),
   );
 }
 
@@ -1901,7 +1902,7 @@ const getPosition = () => new Promise((resolve, reject) => {
 function nearbyPanel() {
   const results = h('div', {});
   const sharing = h('select', {},
-    h('option', { value: 'off' }, 'Off (privacy mode)'),
+    h('option', { value: 'off' }, 'No one'),
     h('option', { value: 'friends' }, 'Friends only'),
     h('option', { value: 'everyone' }, 'Friends, and others who also chose this'));
   sharing.value = state.me.locationSharing;
@@ -1945,12 +1946,41 @@ function friendPicker(selected = []) {
   return { node, chosen: () => boxes.filter(([, box]) => box.checked).map(([username]) => username) };
 }
 
-function audienceSelect(value) {
-  const select = h('select', { 'aria-label': 'Who can see this' },
-    h('option', { value: 'friends' }, 'All my friends'),
-    h('option', { value: 'chosen' }, 'Only friends I pick'));
-  select.value = value;
-  return select;
+// Three choices. "Everyone" and "friends only" include all your friends by themselves;
+// "except" is where you tick the people to leave out.
+let privacyGroups = 0;
+function privacyChoice(label, value, list, offerNoOne = false) {
+  let choice = value || 'friends';
+  const total = state.friends.length;
+  const picker = friendPicker(['except', 'chosen'].includes(choice) ? list : []);
+  const everyone = friendPicker(state.friends.map((f) => f.username));
+  everyone.node.querySelectorAll('input').forEach((box) => { box.disabled = true; });
+  const hint = h('p', { class: 'muted' });
+  const show = () => {
+    const all = choice === 'everyone' || choice === 'friends';
+    everyone.node.hidden = !all;
+    picker.node.hidden = all || choice === 'nobody';
+    picker.node.classList.toggle('excluding', choice === 'except');
+    const out = picker.chosen().length;
+    hint.textContent = all ? `All ${total} of your friends are included.`
+      : choice === 'except' ? `Tick who should NOT see it. ${out} left out.`
+        : choice === 'chosen' ? 'Tick who can see it.' : 'No one will see that you’re online.';
+  };
+  picker.node.onchange = show;
+  const name = `privacy-${++privacyGroups}`;
+  const option = (id, title, note) => h('label', { class: 'privacy-row' },
+    h('input', { type: 'radio', name, value: id, checked: choice === id, onchange: () => { choice = id; show(); } }),
+    h('span', {}, h('strong', {}, title), h('small', {}, note)));
+  const node = h('fieldset', { class: 'privacy-choice' }, h('legend', {}, label),
+    option('everyone', 'Everyone signed in', 'Anyone on Shalba, friends included'),
+    option('friends', 'My friends only', 'All your friends'),
+    option('except', 'My friends except…', 'Choose who to leave out'),
+    // Older choices stay listed for people already using them.
+    value === 'chosen' && option('chosen', 'Only friends I pick', 'Your earlier choice'),
+    offerNoOne && option('nobody', 'No one', 'No one sees that you’re online'),
+    hint, everyone.node, picker.node);
+  show();
+  return { node, value: () => choice, chosen: () => (['except', 'chosen'].includes(choice) ? picker.chosen() : []) };
 }
 
 // Records a short voice message for a moment.
@@ -1958,7 +1988,7 @@ function voiceRecorder() {
   let media = null;
   let blob = null;
   const player = h('audio', { controls: true, hidden: true });
-  const button = btn('🎙️ Record voice message', async () => {
+  const button = btn('', async () => {
     if (media) return media.stop();
     if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) throw new Error('Voice notes need HTTPS (or localhost) and a modern browser.');
     const audio = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -1976,25 +2006,17 @@ function voiceRecorder() {
       media = null;
       player.src = URL.createObjectURL(blob);
       player.hidden = false;
-      button.textContent = '🎙️ Record again';
+      button.classList.remove('on');
     };
     media.start();
-    button.textContent = '⏹ Stop recording';
+    button.classList.add('on');
   });
+  button.className = 'record-circle';
+  button.setAttribute('aria-label', 'Record or stop a voice message');
   return { node: h('div', {}, button, player), recording: () => Boolean(media), blob: () => blob };
 }
 
 const toPicture = (canvas) => new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.9));
-
-async function filtered(file, filter) {
-  const image = await createImageBitmap(file);
-  const scale = Math.min(1, 1440 / Math.max(image.width, image.height));
-  const canvas = h('canvas', { width: Math.round(image.width * scale), height: Math.round(image.height * scale) });
-  const pen = canvas.getContext('2d');
-  pen.filter = filter;
-  pen.drawImage(image, 0, 0, canvas.width, canvas.height);
-  return toPicture(canvas);
-}
 
 function textPicture(text) {
   const canvas = h('canvas', { width: 720, height: 1280 });
@@ -2016,29 +2038,18 @@ function textPicture(text) {
 }
 
 function addMoment() {
-  const file = h('input', { type: 'file', accept: 'image/*,video/*', class: 'upload-input', 'aria-label': 'Your moment' });
-  const preview = h('div', { class: 'upload-preview' }, icon('plus'), h('span', {}, 'Tap to upload a moment'));
+  const file = h('input', { type: 'file', accept: 'image/*,video/*', class: 'upload-input', 'aria-label': 'Add a photo or video' });
+  const preview = h('span', { class: 'moment-preview' }, 'Photo or video');
   file.onchange = () => {
     const picked = file.files[0];
     if (!picked) return;
     const video = picked.type.startsWith('video/');
-    preview.replaceChildren(h(video ? 'video' : 'img', { src: URL.createObjectURL(picked), ...(video ? { controls: true } : { alt: 'Your moment' }) }));
+    preview.replaceChildren(h(video ? 'video' : 'img', { src: URL.createObjectURL(picked), ...(video ? { muted: true, autoplay: true, loop: true, playsInline: true } : { alt: 'Your moment' }) }));
   };
-  let look = 'none';
-  const looks = h('div', { class: 'looks' }, [['Normal', 'none'], ['Glow', 'brightness(1.15) saturate(1.4)'], ['Mono', 'grayscale(1) contrast(1.1)'],
-    ['Retro', 'sepia(.6) saturate(1.3)'], ['Cool', 'hue-rotate(20deg) saturate(1.2)']].map(([label, filter]) => btn(label, () => {
-    look = filter;
-    const shown = preview.querySelector('img');
-    if (shown) shown.style.filter = filter;
-  })));
-  const words = h('textarea', { placeholder: 'Or just type a moment…', maxLength: 120, rows: 2, 'aria-label': 'Text moment' });
-  const caption = h('textarea', { placeholder: 'Caption under your moment', maxLength: 200, rows: 2, 'aria-label': 'Caption' });
+  const words = h('textarea', { placeholder: 'Type a moment or add a caption…', maxLength: 200, rows: 3, 'aria-label': 'Moment text or caption' });
   const voice = voiceRecorder();
   const tags = friendPicker();
-  const audience = audienceSelect(state.me.momentAudience);
-  const viewers = friendPicker(state.me.momentList);
-  viewers.node.hidden = audience.value !== 'chosen';
-  audience.onchange = () => { viewers.node.hidden = audience.value !== 'chosen'; };
+  const audience = privacyChoice('Who can see it', state.me.momentAudience, state.me.momentList);
   const glowColor = h('select', { 'aria-label': 'Profile glow color' },
     ...CHAT_BACKGROUNDS.map(([name, color]) => h('option', { value: color }, name)));
   glowColor.value = CHAT_BACKGROUNDS[1][1];
@@ -2060,14 +2071,15 @@ function addMoment() {
   const share = btn('Share moment', async () => {
     if (voice.recording()) throw new Error('Stop the recording first.');
     let main = file.files[0] || voice.blob();
+    // With no photo, video or voice, the words themselves become the moment.
+    const caption = main ? words.value.trim() : '';
     if (!main && words.value.trim()) main = await textPicture(words.value.trim());
-    if (!main) throw new Error('Upload or type your moment first.');
-    if (look !== 'none' && main.type.startsWith('image/') && main.type !== 'image/gif') main = await filtered(main, look);
+    if (!main) throw new Error('Add a photo, video, voice or some words first.');
     share.disabled = true;
     try {
       const { id } = await api(`/api/upload?${new URLSearchParams({
-        purpose: 'story', caption: caption.value, color: glowColor.value, song: song.value,
-        audience: audience.value, viewers: viewers.chosen().join(','), tags: tags.chosen().join(','),
+        purpose: 'story', caption, color: glowColor.value, song: song.value,
+        audience: audience.value(), viewers: audience.chosen().join(','), except: audience.chosen().join(','), tags: tags.chosen().join(','),
       })}`, { method: 'POST', file: main });
       if (file.files[0] && voice.blob()) await api(`/api/upload?${new URLSearchParams({ purpose: 'story-voice', story: id })}`, { method: 'POST', file: voice.blob() });
     } finally { share.disabled = false; }
@@ -2077,16 +2089,13 @@ function addMoment() {
   }, 'primary');
 
   openModal(h('h2', {}, 'Add to moment'),
-    h('label', { class: 'upload-box' }, file, preview),
-    looks,
+    h('label', { class: 'moment-circle' }, file, h('span', { class: 'moment-ring' }), preview, h('span', { class: 'moment-plus' }, icon('plus'))),
     words,
-    h('label', {}, 'Caption', caption),
-    h('details', {}, h('summary', {}, 'More options'),
-      voice.node,
-      h('p', { class: 'muted' }, 'Tagged friends can see it and get a message.'), tags.node,
-      h('label', {}, 'Who can see it', audience),
-      viewers.node,
-      h('label', { hidden: true }, 'Profile glow color', glowColor)),
+    voice.node,
+    audience.node,
+    h('details', {}, h('summary', {}, 'Tag friends (optional)'),
+      h('p', { class: 'muted' }, 'Tagged friends can see it and get a message.'), tags.node),
+    h('label', { hidden: true }, 'Profile glow color', glowColor),
     share,
     h('p', { class: 'muted' }, 'Your moment disappears after 24 hours.'));
 }
@@ -2317,10 +2326,18 @@ function addLiveMediaLink() {
     }), 'primary'));
 }
 
-async function renderYou(main) {
+let myPage = null; // last copy of your own gallery, so the You tab opens at once
+
+function renderYou(main) {
   const page = h('div', { class: 'page' });
   main.append(page);
-  const mine = await api(`/api/users/${state.me.username}`);
+  const saved = myPage?.username === state.me.username ? myPage : null;
+  const mine = saved || { username: state.me.username, gallery: [] };
+  api(`/api/users/${state.me.username}`).then((fresh) => {
+    const changed = !saved || JSON.stringify(fresh.gallery) !== JSON.stringify(saved.gallery);
+    myPage = fresh;
+    if (changed && view === 'me' && youTab === 'gallery') render();
+  }).catch((error) => toast(error.message));
 
   const name = h('input', {
     value: drafts.name ?? state.me.name, maxLength: 40,
@@ -2347,7 +2364,7 @@ async function renderYou(main) {
       caption,
       h('p', {}),
       btn('Add picture or video', () => pickFile('image/*,video/*', () => ({ purpose: 'gallery', caption: caption.value })), 'primary')),
-    galleryGrid(mine, true),
+    saved ? galleryGrid(mine, true) : h('p', { class: 'muted' }, 'Loading your pictures…'),
     liveMediaGrid(state.me, true),
   ];
 
@@ -2407,31 +2424,16 @@ function keptMediaBox() {
 }
 
 function privacyBox() {
-  const online = h('select', { 'aria-label': 'Who can see me online' },
-    h('option', { value: 'everyone' }, 'Everyone signed in'),
-    h('option', { value: 'friends' }, 'All my friends'),
-    h('option', { value: 'chosen' }, 'Only friends I pick'),
-    h('option', { value: 'nobody' }, 'Nobody'));
-  online.value = state.me.onlineVisibility;
-  const onlinePicker = friendPicker(state.me.onlineList);
-  const moments = audienceSelect(state.me.momentAudience);
-  const momentPicker = friendPicker(state.me.momentList);
-  const show = () => {
-    onlinePicker.node.hidden = online.value !== 'chosen';
-    momentPicker.node.hidden = moments.value !== 'chosen';
-  };
-  online.onchange = moments.onchange = show;
-  show();
+  const online = privacyChoice('Who can see that I’m online', state.me.onlineVisibility, state.me.onlineList, true);
+  const moments = privacyChoice('Who can see my moments', state.me.momentAudience, state.me.momentList);
   return h('div', { class: 'box' },
     h('h3', {}, 'Privacy'),
-    h('label', {}, 'Who can see me online', online),
-    onlinePicker.node,
-    h('label', {}, 'Who can see my moments', moments),
-    momentPicker.node,
+    online.node,
+    moments.node,
     btn('Save privacy', async () => {
       await post('/api/privacy', {
-        onlineVisibility: online.value, onlineList: onlinePicker.chosen(),
-        momentAudience: moments.value, momentList: momentPicker.chosen(),
+        onlineVisibility: online.value(), onlineList: online.chosen(),
+        momentAudience: moments.value(), momentList: moments.chosen(),
       });
       document.activeElement.blur();
       toast('Privacy saved');

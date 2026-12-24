@@ -13,6 +13,7 @@ const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const zlib = require('zlib');
 const webPush = require('web-push');
 const { db, save, saveNow, newId, filePath, storeFile, deleteFile } = require('./store');
 
@@ -398,7 +399,7 @@ function rateLimit(key, max, windowMs) {
 // -------------------------------------------------------- what others see ---
 
 // Who may see that someone is online. Friends only, unless they choose otherwise.
-const ONLINE_CHOICES = ['everyone', 'friends', 'chosen', 'nobody'];
+const ONLINE_CHOICES = ['everyone', 'friends', 'except', 'chosen', 'nobody'];
 function seesOnline(viewer, user) {
   if (!viewer) return false;
   if (viewer === user) return true;
@@ -406,7 +407,9 @@ function seesOnline(viewer, user) {
   const choice = user.onlineVisibility || 'friends';
   if (choice === 'everyone') return true;
   if (choice === 'friends') return areFriends(user, viewer);
-  return choice === 'chosen' && areFriends(user, viewer) && (user.onlineList || []).includes(viewer.username);
+  if (!areFriends(user, viewer)) return false;
+  const listed = (user.onlineList || []).includes(viewer.username);
+  return (choice === 'except' && !listed) || (choice === 'chosen' && listed);
 }
 
 function card(user, viewer) {
@@ -975,7 +978,10 @@ function canSeeStory(me, story) {
   const owner = findUser(story.owner);
   if (!owner || owner.suspended || story.at <= Date.now() - DAY) return false;
   if (owner === me) return true;
-  if (isBlocked(me, owner) || !areFriends(me, owner)) return false;
+  if (isBlocked(me, owner)) return false;
+  if (story.audience === 'everyone') return true;
+  if (!areFriends(me, owner)) return false;
+  if (story.audience === 'except') return !(story.except || []).includes(me.username);
   return story.audience !== 'chosen' || (story.viewers || []).includes(me.username);
 }
 
@@ -1021,13 +1027,15 @@ async function handleUpload(req, me, query) {
   } else if (purpose === 'story') {
     const color = query.get('color') || DEFAULT_MOMENT_COLOR;
     if (!MOMENT_COLORS.has(color)) fail(400, 'Choose one of the original moment colors.');
-    const audience = query.get('audience') === 'chosen' ? 'chosen' : 'friends';
+    const audience = ['everyone', 'except', 'chosen'].includes(query.get('audience')) ? query.get('audience') : 'friends';
     const tags = friendList(me, query.get('tags'));
     // Tagging someone lets them see the moment too.
     const viewers = audience === 'chosen' ? [...new Set([...friendList(me, query.get('viewers')), ...tags])] : [];
+    // Someone you tag is never left out.
+    const except = audience === 'except' ? friendList(me, query.get('except')).filter((name) => !tags.includes(name)) : [];
     if (audience === 'chosen' && !viewers.length) fail(400, 'Pick at least one friend to see this moment.');
     const song = SONG_IDS.includes(query.get('song')) ? query.get('song') : null;
-    const story = { song, views: [], id: newId(), owner: me.username, file: keep(), caption, color, audience, viewers, tags, at: Date.now() };
+    const story = { song, views: [], id: newId(), owner: me.username, file: keep(), caption, color, audience, viewers, except, tags, at: Date.now() };
     db.stories.push(story);
     for (const name of tags) {
       const friend = findUser(name);
@@ -1142,7 +1150,13 @@ function sendMedia(req, res, me, id) {
     'Content-Type': db.files[id].type,
     'Accept-Ranges': 'bytes',
     'Cache-Control': 'private, no-cache',
+    ETag: `"${id}"`,
   };
+  // Unchanged files are not downloaded again. Permission is still checked above every time.
+  if (!req.headers.range && req.headers['if-none-match'] === headers.ETag) {
+    res.writeHead(304, headers);
+    return res.end();
+  }
   if (['live-media', 'message'].includes(db.files[id].purpose) && !/^(image|video|audio)\//.test(db.files[id].type)) {
     const filename = safeFileName(db.files[id].name).replace(/[^a-zA-Z0-9._ -]/g, '_');
     headers['Content-Disposition'] = `attachment; filename="${filename}"`;
@@ -1440,9 +1454,11 @@ async function handleApi(req, res, url) {
     if (first === 'state') {
       expireMessages();
       // Stay signed in: every visit starts the year again.
-      session.expires = Date.now() + SESSION_DAYS * DAY;
-      res.setHeader('Set-Cookie', sessionCookie(req, readCookie(req, 'sid'), SESSION_DAYS * 86400));
-      save();
+      if (session.expires < Date.now() + (SESSION_DAYS - 1) * DAY) {
+        session.expires = Date.now() + SESSION_DAYS * DAY;
+        res.setHeader('Set-Cookie', sessionCookie(req, readCookie(req, 'sid'), SESSION_DAYS * 86400));
+        save();
+      }
       return sendJson(res, 200, {
         ...appState(me),
         frontUrl: (process.env.FRONT_URL || '').replace(/\/+$/, ''),
@@ -1748,7 +1764,7 @@ async function handleApi(req, res, url) {
 
   if (method === 'POST' && first === 'privacy') {
     if (!ONLINE_CHOICES.includes(body.onlineVisibility)) fail(400, 'Choose who can see you online.');
-    if (!['friends', 'chosen'].includes(body.momentAudience)) fail(400, 'Choose who can see your moments.');
+    if (!['everyone', 'friends', 'except', 'chosen'].includes(body.momentAudience)) fail(400, 'Choose who can see your moments.');
     me.onlineVisibility = body.onlineVisibility;
     me.onlineList = friendList(me, (body.onlineList || []).join?.(','));
     me.momentAudience = body.momentAudience;
@@ -2194,8 +2210,15 @@ async function handleRequest(req, res) {
     }
     if (req.method === 'GET' && has(STATIC_FILES, url.pathname)) {
       const [file, type] = STATIC_FILES[url.pathname];
-      res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-cache' });
-      return res.end(fs.readFileSync(path.join(PUBLIC_DIR, file)));
+      let body = fs.readFileSync(path.join(PUBLIC_DIR, file));
+      const headers = { 'Content-Type': type, 'Cache-Control': 'no-cache', Vary: 'Accept-Encoding' };
+      // Send code and styles compressed, so phones download much less.
+      if (!type.startsWith('image/png') && /\bgzip\b/.test(req.headers['accept-encoding'] || '')) {
+        body = zlib.gzipSync(body);
+        headers['Content-Encoding'] = 'gzip';
+      }
+      res.writeHead(200, headers);
+      return res.end(body);
     }
     fail(404, 'Not found.');
   } catch (error) {

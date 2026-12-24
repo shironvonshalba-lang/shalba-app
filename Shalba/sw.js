@@ -4,7 +4,7 @@
 // Only the app's own files are kept. Messages, pictures and everything else
 // private always come live from the server and are never stored here.
 
-const CACHE = 'shalba-shell-v22';
+const CACHE = 'shalba-shell-v26';
 const SHARED = 'shalba-shared'; // one picture, waiting for you to pick who gets it
 const SHELL = ['/', '/styles.css', '/cloud-pattern.svg', '/app.js', '/calls.js', '/music.js', '/icons/icon-192.png'];
 
