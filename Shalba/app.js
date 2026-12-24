@@ -123,6 +123,8 @@ async function api(url, { method = 'GET', body, file, retries = 0, timeoutMs = 0
   let payload;
   if (file) {
     const purpose = new URL(url, location.origin).searchParams.get('purpose');
+    file = await
+    shrinkImage(file, purpose);
     const limit = { avatar: 5, 'chat-image': 5, 'story-voice': 5, sticker: 12 }[purpose] || 40;
     if (file.size > limit * 1024 * 1024) throw new Error(`That file is too big (limit ${limit} MB).`);
     headers['Content-Type'] = file.type || 'application/octet-stream';
@@ -3193,4 +3195,22 @@ async function updateGroupChat() {
   }
 }
 
-
+async function shrinkImage(file, purpose) {
+  if (!file.type.startsWith('image/') || file.type === 'image/gif' || purpose === 'sticker') return file;
+  try {
+    const bmp = await createImageBitmap(file);
+    const max = purpose === 'avatar' ? 512 : 1280;
+    const scale = Math.min(1, max / Math.max(bmp.width, bmp.height));
+    if (scale === 1 && file.size < 500 * 1024) return file;
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(bmp.width * scale);
+    canvas.height = Math.round(bmp.height * scale);
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.82));
+    if (!blob || blob.size >= file.size) return file;
+    return new File([blob], file.name.replace(/\.[^.]+$/, '.jpg'), { type: 'image/jpeg' });
+  } catch { return file; }
+}
