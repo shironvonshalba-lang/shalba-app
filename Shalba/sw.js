@@ -4,9 +4,9 @@
 // Only the app's own files are kept. Messages, pictures and everything else
 // private always come live from the server and are never stored here.
 
-const CACHE = 'shalba-shell-v26';
+const CACHE = 'shalba-shell-v30';
 const SHARED = 'shalba-shared'; // one picture, waiting for you to pick who gets it
-const SHELL = ['/', '/styles.css', '/cloud-pattern.svg', '/app.js', '/calls.js', '/music.js', '/icons/icon-192.png'];
+const SHELL = ['/', '/styles.css', '/cloud-pattern.svg', '/app.js', '/music.js', '/icons/icon-192.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));

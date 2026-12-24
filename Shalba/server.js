@@ -5,8 +5,7 @@
 // How the "live" part works:
 //   browser -> server : ordinary POST requests
 //   server -> browser : one Server-Sent Events stream per open tab
-// Voice and video go directly between the two browsers (WebRTC). The server
-// only passes along the short setup notes they need to find each other.
+// There are no live calls. Voice messages are uploaded like any other file.
 
 const http = require('http');
 const https = require('https');
@@ -15,7 +14,8 @@ const path = require('path');
 const crypto = require('crypto');
 const zlib = require('zlib');
 const webPush = require('web-push');
-const { db, save, saveNow, newId, filePath, storeFile, deleteFile } = require('./store');
+const { db, save, saveNow, newId, filePath, storeFile, deleteFile: dropFile } = require('./store');
+const deleteFile = (id) => { if (id) dropFile(id); }; // most messages have no file
 
 const PORT = Number(process.env.PORT) || 3000;
 const PUBLIC_DIR = __dirname;
@@ -184,143 +184,7 @@ function openStream(req, res, me, clientId) {
       save();
       announcePresence(me.username);
     }
-    // Give a flaky connection a few seconds before hanging up its call.
-    setTimeout(() => {
-      if (!connections.get(me.username)?.has(clientId)) {
-        endCallsOfClient(me.username, clientId);
-        removeGroupVoiceParticipant(me.username, clientId);
-      }
-    }, 8000);
   });
-}
-
-// ------------------------------------------------------------------ calls ---
-
-const calls = new Map(); // callId -> call
-const groupVoiceRooms = new Map(); // group id -> { participants: Map(username -> clientId) }
-
-function removeGroupVoiceParticipant(username, clientId = null) {
-  for (const [groupId, room] of groupVoiceRooms) {
-    const currentClient = room.participants.get(username);
-    if (currentClient === undefined || (clientId && currentClient !== clientId)) continue;
-    room.participants.delete(username);
-    for (const [other] of room.participants) emit(other, 'group-call', { type: 'leave', groupId, username });
-    if (!room.participants.size) groupVoiceRooms.delete(groupId);
-  }
-}
-
-function handleGroupCall(me, body) {
-  const clientId = cleanText(body.client, 64);
-  if (!connections.get(me.username)?.has(clientId)) fail(409, 'Still connecting. Try again in a moment.');
-  const group = groupFor(me, cleanText(body.groupId, 64));
-  let room = groupVoiceRooms.get(group.id);
-  if (body.action === 'join') {
-    removeGroupVoiceParticipant(me.username);
-    room = groupVoiceRooms.get(group.id);
-    if (!room) {
-      room = { participants: new Map() };
-      groupVoiceRooms.set(group.id, room);
-    }
-    if (!room.participants.has(me.username) && room.participants.size >= 12) {
-      fail(409, 'This group voice chat has reached its 12-person limit.');
-    }
-    room.participants.set(me.username, clientId);
-    for (const [username] of room.participants) {
-      if (username !== me.username) emit(username, 'group-call', { type: 'join', groupId: group.id, username: me.username });
-    }
-    return { participants: [...room.participants.keys()].filter((username) => username !== me.username) };
-  }
-  if (!room || room.participants.get(me.username) !== clientId) fail(404, 'You are not in this group voice chat.');
-  if (body.action === 'leave') {
-    removeGroupVoiceParticipant(me.username, clientId);
-    return {};
-  }
-  if (body.action === 'signal') {
-    const recipient = room.participants.get(body.to);
-    if (!recipient || !body.data || typeof body.data !== 'object') fail(404, 'That person is not in the voice chat.');
-    emit(body.to, 'group-call', { type: 'signal', groupId: group.id, username: me.username, data: body.data }, recipient);
-    return {};
-  }
-  fail(400, 'Unknown group voice action.');
-}
-
-function finishCall(call, reason, exceptClient) {
-  clearTimeout(call.ringTimer);
-  calls.delete(call.id);
-  for (const side of [call.caller, call.callee]) {
-    if (side.client !== exceptClient || side.client === null) {
-      emit(side.username, 'call', { type: 'ended', callId: call.id, reason }, side.client);
-    }
-  }
-}
-
-function endCallsOfClient(username, clientId) {
-  for (const call of [...calls.values()]) {
-    const mine = [call.caller, call.callee].some((s) => s.username === username && s.client === clientId);
-    if (mine) finishCall(call, 'The connection dropped.');
-  }
-}
-
-function endCallsBetween(a, b) {
-  for (const call of [...calls.values()]) {
-    const names = [call.caller.username, call.callee.username];
-    if (names.includes(a) && names.includes(b)) finishCall(call, 'Call ended.');
-  }
-}
-
-const isBusy = (username) =>
-  [...calls.values()].some((c) => c.caller.username === username || c.callee.username === username);
-
-function handleCall(me, body) {
-  const clientId = cleanText(body.client, 64);
-  if (!connections.get(me.username)?.has(clientId)) fail(409, 'Still connecting. Try again in a moment.');
-
-  if (body.action === 'start') {
-    const friend = requireFriend(me, body.to);
-    if (!isOnline(friend.username)) fail(409, `${friend.name} is offline right now.`);
-    if (isBusy(me.username)) fail(409, 'You are already on a call.');
-    if (isBusy(friend.username)) fail(409, `${friend.name} is on another call.`);
-
-    const call = {
-      id: newId(),
-      kind: body.kind === 'video' ? 'video' : 'audio',
-      caller: { username: me.username, client: clientId },
-      callee: { username: friend.username, client: null }, // set when answered
-      answered: false,
-    };
-    call.ringTimer = setTimeout(() => finishCall(call, 'No answer.'), 45000);
-    calls.set(call.id, call);
-    emit(friend.username, 'call', { type: 'incoming', callId: call.id, from: me.username, kind: call.kind });
-    return { callId: call.id };
-  }
-
-  const call = calls.get(body.callId);
-  if (!call) fail(404, 'That call has already ended.');
-  const iAmCaller = call.caller.username === me.username && call.caller.client === clientId;
-  const iAmCallee = call.callee.username === me.username
-    && (call.callee.client === clientId || call.callee.client === null);
-  if (!iAmCaller && !iAmCallee) fail(403, 'That is not your call.');
-  const peer = iAmCaller ? call.callee : call.caller;
-
-  if (body.action === 'accept') {
-    if (!iAmCallee || call.answered) fail(409, 'This call was already answered.');
-    call.answered = true;
-    call.callee.client = clientId;
-    clearTimeout(call.ringTimer);
-    // Stop the ringing in this person's other tabs.
-    for (const id of connections.get(me.username).keys()) {
-      if (id !== clientId) emit(me.username, 'call', { type: 'ended', callId: call.id, reason: 'Answered elsewhere.' }, id);
-    }
-    emit(call.caller.username, 'call', { type: 'accepted', callId: call.id }, call.caller.client);
-  } else if (body.action === 'signal') {
-    if (!call.answered) fail(409, 'The call has not been answered yet.');
-    emit(peer.username, 'call', { type: 'signal', callId: call.id, data: body.data }, peer.client);
-  } else if (body.action === 'end') {
-    finishCall(call, 'Call ended.', clientId);
-  } else {
-    fail(400, 'Unknown call action.');
-  }
-  return {};
 }
 
 // ------------------------------------------------------- passwords & login ---
@@ -621,7 +485,6 @@ function friendAction(me, name, action) {
     remove(other.incoming, me.username);
     remove(me.importantFriends || [], other.username);
     remove(other.importantFriends || [], me.username);
-    endCallsBetween(me.username, other.username);
   };
 
   switch (action) {
@@ -1010,7 +873,7 @@ async function handleUpload(req, me, query) {
 
   const caption = cleanText(query.get('caption'), 200);
   const keep = () => {
-    const id = storeFile(buffer, { owner: me.username, type, purpose });
+    const id = storeFile(newId(), buffer, { owner: me.username, type, purpose });
     db.files[id].name = safeFileName(query.get('name'));
     return id;
   };
@@ -1220,12 +1083,6 @@ function dropSessions(username) {
   }
 }
 
-function endCallsOf(username, reason) {
-  for (const call of [...calls.values()]) {
-    if (call.caller.username === username || call.callee.username === username) finishCall(call, reason);
-  }
-}
-
 // Tells every open tab of a person that they are out, then hangs up on them.
 function closeTabs(username, reason) {
   const tabs = connections.get(username);
@@ -1236,6 +1093,87 @@ function closeTabs(username, reason) {
     res.end();
   }
   connections.delete(username);
+}
+
+// Moves everything stored under a username to the new one, then tells the people who know them.
+function renameUser(me, next) {
+  const old = me.username;
+  const swap = (value) => (value === old ? next : value);
+  const list = (values) => { if (Array.isArray(values)) values.forEach((v, i) => { values[i] = swap(v); }); };
+  const fields = (item, ...names) => { for (const name of names) if (item && item[name] === old) item[name] = next; };
+  const move = (object) => {
+    if (object && has(object, old)) { object[next] = object[old]; delete object[old]; }
+  };
+  // Chat ids look like "ama:kofi" or "direct:ama:kofi", with the two names in order.
+  const rekey = (object) => {
+    for (const key of Object.keys(object || {})) {
+      const parts = key.split(':');
+      const direct = parts[0] === 'direct' && parts.length === 3;
+      if (parts[0] === 'group' || !(direct ? parts.slice(1) : parts).includes(old)) continue;
+      const pair = chatKey(...(direct ? parts.slice(1) : parts).map(swap));
+      object[direct ? `direct:${pair}` : pair] = object[key];
+      delete object[key];
+    }
+  };
+
+  // Who to tell, worked out before anything changes. A Set means nobody is told twice.
+  const known = new Set([...me.friends, ...me.incoming]);
+  for (const m of db.messages) {
+    if (m.from === old && m.to) known.add(m.to);
+    if (m.to === old) known.add(m.from);
+  }
+  for (const group of Object.values(db.groups)) {
+    if (group.kind !== 'community' && group.members.includes(old)) group.members.forEach((n) => known.add(n));
+  }
+  for (const [name, user] of Object.entries(db.users)) if (user.friends.includes(old) || user.incoming.includes(old)) known.add(name);
+  known.delete(old);
+
+  move(db.users);
+  me.username = next;
+  if (me.name === old) me.name = next;
+  for (const user of Object.values(db.users)) {
+    for (const key of ['friends', 'incoming', 'blocked', 'importantFriends', 'passed', 'onlineList', 'momentList']) list(user[key]);
+    (user.gallery || []).forEach((item) => list(item.likes));
+    (user.liveMedia || []).forEach((item) => fields(item, 'sender'));
+  }
+  for (const m of db.messages) {
+    fields(m, 'from', 'to', 'card');
+    move(m.reactions);
+    move(m.poll?.votes);
+  }
+  for (const item of db.scheduledMessages || []) fields(item, 'from', 'to');
+  for (const group of Object.values(db.groups)) { fields(group, 'owner'); list(group.members); }
+  for (const story of db.stories) {
+    fields(story, 'owner');
+    for (const key of ['views', 'viewers', 'except', 'tags']) list(story[key]);
+  }
+  for (const file of Object.values(db.files)) fields(file, 'owner');
+  for (const request of Object.values(db.chatBackgroundRequests || {})) fields(request, 'from', 'to');
+  for (const report of db.reports) fields(report, 'reporter', 'target');
+  for (const session of Object.values(db.sessions)) fields(session, 'username'); // stays signed in
+  move(db.chatSettings);
+  Object.values(db.chatSettings).forEach(rekey);
+  rekey(db.chatPins);
+  rekey(db.chatBackgrounds);
+  rekey(db.chatBackgroundRequests);
+  rekey(db.streaks);
+  Object.values(db.streaks).forEach((streak) => list(streak.senders));
+  move(db.pushSubscriptions);
+  move(db.byUsername);
+
+  // Open screens reconnect by themselves under the new name.
+  for (const stream of connections.get(old)?.values() || []) stream.end();
+  connections.delete(old);
+
+  const text = `${old} changed their username to ${next}`;
+  for (const name of known) {
+    const user = findUser(name);
+    if (!user || isBlocked(me, user)) continue;
+    user.notices = [...(user.notices || []), { id: newId(), from: old, to: next, text, at: Date.now() }].slice(-20);
+    emit(name, 'renamed', { from: old, to: next });
+    emit(name, 'refresh');
+    sendPush(name, { title: 'Shalba', body: text, url: '/', tag: `rename-${next}` });
+  }
 }
 
 function closeOpenReports(username, note) {
@@ -1249,8 +1187,6 @@ const refreshEveryone = () => { for (const name of connections.keys()) emit(name
 function suspendUser(user) {
   user.suspended = true;
   dropSessions(user.username);
-  endCallsOf(user.username, 'Call ended.');
-  removeGroupVoiceParticipant(user.username);
   closeTabs(user.username, 'Your account has been suspended.');
   closeOpenReports(user.username, 'Account suspended.');
   save();
@@ -1261,8 +1197,6 @@ function suspendUser(user) {
 function eraseUser(user) {
   const name = user.username;
   db.scheduledMessages = (db.scheduledMessages || []).filter((item) => item.from !== name && item.to !== name);
-  endCallsOf(name, 'The other person left Shalba.');
-  removeGroupVoiceParticipant(name);
   delete db.pushSubscriptions?.[name];
 
   // Leave every group, so a new account with this username can't inherit them.
@@ -1315,49 +1249,6 @@ function eraseUser(user) {
   saveNow();
   refreshEveryone();
 }
-
-// Servers that help two phones reach each other. Free "STUN" servers are enough on
-// most home networks; strict networks need a "TURN" relay, which needs a login.
-let relayCache = { at: 0, servers: null };
-
-async function iceServers() {
-  const fallback = [{ urls: 'stun:stun.cloudflare.com:3478' }, { urls: 'stun:stun.l.google.com:19302' }];
-  const { TURN_KEY_ID, TURN_API_TOKEN, TURN_URL, TURN_USERNAME, TURN_CREDENTIAL } = process.env;
-
-  if (TURN_KEY_ID && TURN_API_TOKEN) {
-    // Cloudflare logins last 24 hours. We reuse one for 6 hours, so it never runs out mid-call.
-    if (relayCache.servers && Date.now() - relayCache.at < 6 * 60 * 60 * 1000) return relayCache.servers;
-    try {
-      const base = process.env.TURN_API_BASE || 'https://rtc.live.cloudflare.com';
-      const response = await fetch(
-        `${base}/v1/turn/keys/${encodeURIComponent(TURN_KEY_ID)}/credentials/generate-ice-servers`,
-        {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${TURN_API_TOKEN}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ttl: 86400 }),
-          signal: AbortSignal.timeout(8000),
-        },
-      );
-      if (!response.ok) throw new Error(`Cloudflare answered with status ${response.status}`);
-      const list = [].concat((await response.json()).iceServers || []);
-      if (!list.length) throw new Error('the answer had no servers in it');
-      relayCache = { at: Date.now(), servers: list };
-      return list;
-    } catch (error) {
-      console.error('Could not get relay logins:', error.message);
-      return relayCache.servers || fallback;
-    }
-  }
-
-  if (TURN_URL && TURN_USERNAME && TURN_CREDENTIAL) {
-    return [...fallback, {
-      urls: TURN_URL.split(',').map((u) => u.trim()), username: TURN_USERNAME, credential: TURN_CREDENTIAL,
-    }];
-  }
-  return fallback;
-}
-
-// ----------------------------------------------------------------- routes ---
 
 function sendJson(res, status, body) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -1461,6 +1352,7 @@ async function handleApi(req, res, url) {
       }
       return sendJson(res, 200, {
         ...appState(me),
+        notices: me.notices || [],
         frontUrl: (process.env.FRONT_URL || '').replace(/\/+$/, ''),
         groups: Object.values(db.groups).filter((g) => g.members.includes(me.username)).map((group) => publicGroupFor(me, group)),
       });
@@ -1484,7 +1376,6 @@ async function handleApi(req, res, url) {
         pinnedMessage: pinnedMessage ? publicMessage(pinnedMessage) : null,
       });
     }
-    if (first === 'ice') return sendJson(res, 200, { iceServers: await iceServers() });
     if (first === 'admin') {
       requireAdmin(me);
       if (second === 'reports') return sendJson(res, 200, { reports: adminReports() });
@@ -1776,6 +1667,28 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, {});
   }
 
+  if (method === 'POST' && first === 'username') {
+    rateLimit(`rename:${me.username}`, 5, 60 * 60 * 1000);
+    const next = cleanText(body.username, 40).toLowerCase().replace(/^@/, '');
+    if (!(await passwordMatches(me, body.password))) fail(403, 'That password is not right.');
+    // Read after the await, so two requests cannot both rename from the same old name.
+    const old = me.username;
+    if (!/^(?=.*[a-z0-9])[a-z0-9_.]{3,20}$/.test(next)) fail(400, 'Usernames are 3 to 20 letters, numbers, dots or underscores.');
+    if (next === old) fail(400, 'That is already your username.');
+    if (isAdmin(me)) fail(409, 'Admin accounts are named in ADMIN_USERS. Change that setting before renaming.');
+    const taken = Object.entries(db.users).some(([key, u]) => u !== me && [key, u.username].some((v) => String(v).toLowerCase() === next));
+    if (taken || RESERVED_NAMES.includes(next) || ADMINS.includes(next)) fail(409, 'That username is taken.');
+    renameUser(me, next);
+    await saveNow();
+    return sendJson(res, 200, { username: next });
+  }
+
+  if (method === 'POST' && first === 'notices') {
+    me.notices = [];
+    save();
+    return sendJson(res, 200, {});
+  }
+
   if (method === 'POST' && first === 'password') {
     rateLimit(`password:${me.username}`, 8, 10 * 60 * 1000);
     const byKey = body.key && me.keyHash && crypto.timingSafeEqual(Buffer.from(keyFingerprint(body.key)), Buffer.from(me.keyHash));
@@ -2061,8 +1974,6 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, {});
   }
 
-  if (method === 'POST' && first === 'group-call') return sendJson(res, 200, handleGroupCall(me, body));
-  if (method === 'POST' && first === 'call') return sendJson(res, 200, handleCall(me, body));
 
   fail(404, 'Not found.');
 }
@@ -2081,8 +1992,8 @@ function publicOrigin(req) {
 
 function appPageHtml(req) {
   const origin = publicOrigin(req);
-  const title = 'Shalba · chat, call and connect';
-  const description = 'Shalba is a private chat and call app. Message friends, join groups, share moments, and stay in touch in the browser or as an installed app.';
+  const title = 'Shalba · chat and connect';
+  const description = 'Shalba is a private chat app. Message friends, join groups, share moments, and stay in touch in the browser or as an installed app.';
   const canonical = origin ? `${origin}/` : '/';
   const image = origin ? `${origin}/icons/icon-512.png` : '/icons/icon-512.png';
   return `<!doctype html>
@@ -2128,7 +2039,6 @@ function appPageHtml(req) {
     </p>
   </noscript>
   <script src="/music.js"></script>
-  <script src="/calls.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>`;
@@ -2139,7 +2049,6 @@ const STATIC_FILES = {
   '/cloud-pattern.svg': ['cloud-pattern.svg', 'image/svg+xml'],
   '/downloads/shalba-site.zip': ['shalba-site.zip', 'application/zip'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
-  '/calls.js': ['calls.js', 'text/javascript; charset=utf-8'],
   '/music.js': ['music.js', 'text/javascript; charset=utf-8'],
   '/sw.js': ['sw.js', 'text/javascript; charset=utf-8'],
   '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json'],
@@ -2290,7 +2199,8 @@ require('./store').ready.then(() => {
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
-    saveNow();
-    process.exit(0);
+    // Wait (up to 8 seconds) for the last save to reach the database before stopping.
+    setTimeout(() => process.exit(0), 8000).unref();
+    Promise.resolve(saveNow()).finally(() => process.exit(0));
   });
 }
