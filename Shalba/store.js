@@ -1,74 +1,127 @@
-'use strict';
-
-// A tiny "database": everything lives in memory and is saved to one JSON file.
-// That is plenty for friends and a small community. If the site grows, this is
-// the file you would swap for SQLite or Postgres.
-
+// Simple JSON store, backed by Postgres (Neon) when DATABASE_URL is set,
+// so data survives restarts/redeploys on hosts with ephemeral disks.
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
-const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
+const FILES_DIR = path.join(DATA_DIR, 'files');
+fs.mkdirSync(FILES_DIR, { recursive: true });
 
-fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+const DEFAULTS = {
+  users: {},           // id -> user
+  byUsername: {},      // usernameLower -> id
+  byEmail: {},         // emailLower -> id
+  chats: {},           // chatId -> chat
+  messages: {},        // chatId -> [message]
+  scheduled: [],       // scheduled messages
+  calls: {},           // callId -> call record
+  pushSubs: {},        // userId -> [subscription]
+  reports: [],
+  bans: {},            // emailLower -> {reason, at}
+  resetCodes: {},      // emailLower -> {codeHash, expires, attempts}
+  verifyCodes: {},     // userId -> {codeHash, expires, attempts}
+};
 
-const emptyDatabase = () => ({
-  users: {},    // username -> user
-  sessions: {}, // hashed token -> { username, expires }
-  messages: [], // every chat message
-  chatBackgrounds: {}, // accepted background color per direct conversation
-  chatBackgroundRequests: {}, // pending mutual-consent requests per conversation
-  chatSettings: {}, // per-user archive, mute, clear, rename and image preferences
-  chatPins: {}, // shared pinned message id per conversation
-  scheduledMessages: [],
-  groups: {},   // group chats and communities
-  stories: [],  // 24-hour "moments"
-  files: {},    // fileId -> { owner, type, purpose }
-  streaks: {},  // conversation -> glow streak counter
-  pushSubscriptions: {}, // username -> browser push subscriptions
-  reports: [],  // reports sent in by users, for the admin page
+let db;
+try {
+  db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+} catch {
+  db = JSON.parse(JSON.stringify(DEFAULTS));
+}
+for (const k of Object.keys(DEFAULTS)) if (db[k] == null) db[k] = DEFAULTS[k];
+
+// ---- Postgres backing ----
+let pool = null;
+let pgReady = false;   // true once existing data has been loaded
+let writeChain = Promise.resolve();
+
+if (process.env.DATABASE_URL) {
+  try {
+    const { Pool } = require('pg');
+    pool = new Pool({
+      connectionString: process.env.DATABASE_URL,
+      ssl: { rejectUnauthorized: false },
+      max: 5,
+    });
+    pool.on('error', (e) => console.error('pg pool error', e.message));
+  } catch (e) {
+    console.error('pg not available, using local file only:', e.message);
+  }
+}
+
+async function init() {
+  if (!pool) { pgReady = true; return; }
+  await pool.query('CREATE TABLE IF NOT EXISTS kv (id INT PRIMARY KEY, data JSONB NOT NULL)');
+  await pool.query('CREATE TABLE IF NOT EXISTS files (id TEXT PRIMARY KEY, data BYTEA NOT NULL)');
+  const r = await pool.query('SELECT data FROM kv WHERE id = 1');
+  if (r.rows.length) {
+    const loaded = r.rows[0].data;
+    for (const k of Object.keys(db)) delete db[k];
+    Object.assign(db, loaded);
+    for (const k of Object.keys(DEFAULTS)) if (db[k] == null) db[k] = DEFAULTS[k];
+    console.log('Loaded database from Postgres');
+  } else {
+    await pool.query('INSERT INTO kv (id, data) VALUES (1, $1)', [JSON.stringify(db)]);
+    console.log('Initialised Postgres database');
+  }
+  const fr = await pool.query('SELECT id, data FROM files');
+  for (const row of fr.rows) {
+    try { fs.writeFileSync(path.join(FILES_DIR, path.basename(row.id)), row.data); } catch {}
+  }
+  if (fr.rows.length) console.log('Restored', fr.rows.length, 'files from Postgres');
+  pgReady = true;
+}
+
+const ready = init().catch((e) => {
+  console.error('Postgres init failed, running on local file only:', e.message);
+  pool = null;         // never overwrite remote data we failed to read
+  pgReady = true;
 });
 
-// If the file exists but is broken we stop right here, on purpose.
-// Starting fresh would silently overwrite everybody's data.
-const db = fs.existsSync(DB_FILE)
-  ? { ...emptyDatabase(), ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) }
-  : emptyDatabase();
-
 let saveTimer = null;
-
-function saveNow() {
-  clearTimeout(saveTimer);
-  saveTimer = null;
-  // Write to a temporary file first so a crash can't leave half a database.
-  const temp = DB_FILE + '.tmp';
-  fs.writeFileSync(temp, JSON.stringify(db));
-  fs.renameSync(temp, DB_FILE);
-}
-
-// Many changes close together become a single write.
 function save() {
-  if (!saveTimer) saveTimer = setTimeout(saveNow, 200);
+  if (saveTimer) return;
+  saveTimer = setTimeout(() => { saveTimer = null; saveNow(); }, 250);
+}
+function saveNow() {
+  const snapshot = JSON.stringify(db);
+  try {
+    const tmp = DB_FILE + '.tmp';
+    fs.writeFileSync(tmp, snapshot);
+    fs.renameSync(tmp, DB_FILE);
+  } catch (e) { console.error('local save failed', e.message); }
+  if (pool && pgReady) {
+    writeChain = writeChain
+      .then(() => pool.query(
+        'INSERT INTO kv (id, data) VALUES (1, $1) ON CONFLICT (id) DO UPDATE SET data = $1',
+        [snapshot]))
+      .catch((e) => console.error('pg save failed', e.message));
+  }
+  return writeChain;
 }
 
-const newId = () => crypto.randomBytes(16).toString('hex');
-const filePath = (fileId) => path.join(UPLOAD_DIR, fileId);
+function newId() { return crypto.randomBytes(9).toString('base64url'); }
 
-function storeFile(buffer, { owner, type, purpose }) {
-  const id = newId();
+function filePath(id) { return path.join(FILES_DIR, path.basename(id)); }
+function storeFile(id, buffer) {
   fs.writeFileSync(filePath(id), buffer);
-  db.files[id] = { owner, type, purpose };
-  save();
-  return id;
+  if (pool && pgReady) {
+    writeChain = writeChain
+      .then(() => pool.query(
+        'INSERT INTO files (id, data) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET data = $2',
+        [path.basename(id), buffer]))
+      .catch((e) => console.error('pg file save failed', e.message));
+  }
+}
+function deleteFile(id) {
+  try { fs.unlinkSync(filePath(id)); } catch {}
+  if (pool && pgReady) {
+    writeChain = writeChain
+      .then(() => pool.query('DELETE FROM files WHERE id = $1', [path.basename(id)]))
+      .catch((e) => console.error('pg file delete failed', e.message));
+  }
 }
 
-function deleteFile(fileId) {
-  if (!fileId || !db.files[fileId]) return;
-  delete db.files[fileId];
-  fs.rm(filePath(fileId), { force: true }, () => {});
-  save();
-}
-
-module.exports = { db, save, saveNow, newId, filePath, storeFile, deleteFile };
+module.exports = { db, save, saveNow, newId, filePath, storeFile, deleteFile, ready, DATA_DIR };
