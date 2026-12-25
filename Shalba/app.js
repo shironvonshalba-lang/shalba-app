@@ -1996,7 +1996,7 @@ document.addEventListener('touchcancel', settleSwipe);
 async function openMicrophone() {
   try {
          return await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: false, sampleRate: { ideal: 48000 }, channelCount: 1 }
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, voiceIsolation: true, sampleRate: { ideal: 16000 }, channelCount: 1 }
     });
   } catch (error) {
     if (error.name === 'NotAllowedError') throw new Error('Allow the microphone in your browser settings to record.');
@@ -2009,7 +2009,7 @@ function newRecorder(stream) {
   const mimeType = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4']
     .find((type) => MediaRecorder.isTypeSupported?.(type));
   try {
-    return new MediaRecorder(stream, { ...(mimeType ? { mimeType } : {}), audioBitsPerSecond: 128000 });
+    return new MediaRecorder(stream, { mimeType: type, audioBitsPerSecond: 32000 });
   } catch {
     return new MediaRecorder(stream);
   }
