@@ -1174,3 +1174,28 @@ er-radius:999px}
 .wa-row:nth-child(4)>span{background:var(--blue)}
 .wa-row:nth-child(5)>span{background:var(--silver)}
 .wa-row:nth-child(6)>span{background:var(--grey)}
+
+/* Blue oval send pill */
+.composer > .send-action {
+  width: 76px;
+  min-width: 76px;
+  height: 46px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #2b8fe0, #1668b8);
+  color: #fff;
+  display: grid;
+  place-items: center;
+}
+/* Every send button: blue oval */
+.wa-send, .rec-send {
+  min-width: 76px;
+  height: 46px;
+  padding: 0 1.1rem;
+  border: 0;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #2b8fe0, #1668b8);
+  color: #fff;
+  display: inline-grid;
+  place-items: center;
+  font-weight: 700;
+}
