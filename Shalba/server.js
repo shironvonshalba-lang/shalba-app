@@ -134,6 +134,8 @@ function writeEvent(res, event, data) {
 }
 
 // Send to every open tab of a person, or just one tab if clientId is given.
+const groupCalls = new Map(); // group id -> usernames now in its voice call
+
 function emit(username, event, data = {}, clientId = null) {
   const tabs = connections.get(username);
   if (!tabs) return;
@@ -338,10 +340,11 @@ function publicMessage(m) {
   return {
     id: m.id, from: m.from, to: m.to, at: m.at, read: m.read,
     expiresAt: m.expiresAt || null,
-    text: m.deleted ? '' : m.text,
+    text: hidden ? '' : m.text,
    media: !hidden && m.file ? { url: `/media/${m.file}`, type: m.type, voice: Boolean(m.voice) || String(m.type || '').startsWith('audio/') } : null,
     viewOnce: Boolean(m.viewOnce) && !m.deleted,
     opened: Boolean(m.opened),
+    openedBy: m.openedBy || [],
     card: !m.deleted && m.card && findUser(m.card) ? card(findUser(m.card)) : null,
     reactions: m.reactions,
     sticker: m.sticker || null,
@@ -459,6 +462,7 @@ function appState(me) {
     outgoing: cards(Object.values(db.users).filter((u) => u.incoming.includes(me.username) && !u.suspended).map((u) => u.username)),
     blocked: me.blocked,
     moments,
+    stickers: (me.stickers || []).map((s) => s.id),
     reactions: REACTIONS,
     reportReasons: REPORT_REASONS,
     openReports: isAdmin(me) ? db.reports.filter((r) => r.status === 'open').length : 0,
@@ -559,7 +563,7 @@ function addMessage(from, to, extra) {
   if (!chatSettingsFor(to, directChatKey(to.username, from.username)).muted) {
     sendPush(to.username, {
       title: `${important ? '★ ' : ''}${from.name}`,
-      body: important && message.text ? message.text.slice(0, 180) : 'You have a new message.',
+      buzz: Boolean(message.buzz), body: important && !message.viewOnce && message.text ? message.text.slice(0, 180) : 'You have a new message.',
       url: `/#chat/${encodeURIComponent(from.username)}`,
       tag: `shalba-${message.id}`,
       important,
@@ -677,7 +681,7 @@ function saveKeptMessageMedia(recipient, message, sender) {
       });
     }
   }
-  const urls = String(message.text || '').match(/https?:\/\/[^\s<>"']+/gi) || [];
+  const urls = String((!message.viewOnce && message.text) || '').match(/https?:\/\/[^\s<>"']+/gi) || [];
   for (const raw of urls) {
     const value = raw.replace(/[),.!?;:]+$/, '');
     let url;
@@ -958,7 +962,7 @@ async function handleUpload(req, me, query) {
     return {};
   } else {
     const groupId = query.get('group');
-    const viewOnce = query.get('viewOnce') === '1' && kind !== 'audio';
+    const viewOnce = query.get('viewOnce') === '1' ;
     const disappearAfter = query.get('disappearAfter');
     if (groupId) {
       const group = groupFor(me, groupId);
@@ -1429,13 +1433,19 @@ async function handleApi(req, res, url) {
   // View-once media: handed over a single time, then erased from the server.
   if (method === 'POST' && first === 'message' && third === 'open') {
     const m = myMessage(me, second);
-    if (m.to !== me.username || !m.viewOnce || m.opened || m.deleted) fail(410, 'This one can no longer be opened.');
-    const bytes = fs.readFileSync(filePath(m.file));
-    res.writeHead(200, { 'Content-Type': m.type, 'Cache-Control': 'no-store' });
+    if ((m.groupId ? m.from === me.username || m.openedBy?.includes(me.username) : m.to !== me.username) || !m.viewOnce || m.opened || m.deleted) fail(410, 'This one can no longer be opened.');
+    const bytes = m.file ? fs.readFileSync(filePath(m.file)) : Buffer.from(m.text);
+    res.writeHead(200, { 'Content-Type': m.file ? m.type : 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
     res.end(bytes);
-    m.opened = true;
-    deleteFile(m.file);
-    m.file = null;
+    if (m.groupId) m.openedBy = [...(m.openedBy || []), me.username];
+    // A group item is erased only after every other member has opened it.
+    if (!m.groupId || db.groups[m.groupId].members.every((n) => n === m.from || m.openedBy.includes(n))) {
+      m.opened = true;
+      if (m.file) deleteFile(m.file);
+      m.file = null;
+      m.text = '';
+    }
+    save();
     return messageChanged(m);
   }
 
@@ -1587,7 +1597,7 @@ async function handleApi(req, res, url) {
     if (!play && !text && !sticker) fail(400, 'Write a message or choose a sticker.');
     if (play?.buzz) rateLimit(`buzz:${me.username}`, 5, 60 * 1000);
     return sendJson(res, 200, addGroupMessage(me, group, {
-      text, sticker: sticker || null, ...play, disappearAfter: body.disappearAfter,
+      text, sticker: sticker || null, ...play, viewOnce: body.viewOnce === true && Boolean(text) && !play && !sticker, disappearAfter: body.disappearAfter,
       ...replyTarget(body.replyTo, (m) => m.groupId === group.id),
     }));
   }
@@ -1871,7 +1881,7 @@ async function handleApi(req, res, url) {
     if (!play && !text && !recommended && !sticker) fail(400, 'Write something first.');
     if (play?.buzz) rateLimit(`buzz:${me.username}`, 5, 60 * 1000);
     return sendJson(res, 200, addMessage(me, friend, {
-      text, card: recommended, sticker: sticker || null, ...play, disappearAfter: body.disappearAfter,
+      text, card: recommended, sticker: sticker || null, ...play, viewOnce: body.viewOnce === true && Boolean(text) && (!play || Boolean(play.buzz)) && !sticker && !recommended, disappearAfter: body.disappearAfter,
       ...replyTarget(body.replyTo, (m) => !m.groupId && between(m, me.username, friend.username)),
     }));
   }
@@ -1890,6 +1900,36 @@ async function handleApi(req, res, url) {
     emit(friend.username, 'typing', { from: me.username });
     return sendJson(res, 200, {});
   }
+  if (method === 'POST' && first === 'groupcall' && second) {
+    const group = groupFor(me, second);
+    const room = groupCalls.get(group.id) || new Set();
+    for (const name of room) if (!isOnline(name) || !group.members.includes(name)) room.delete(name);
+    const info = { group: group.id, groupName: group.name, from: me.username, name: me.name };
+    if (body.kind === 'join') {
+      if (room.size >= 8 && !room.has(me.username)) fail(409, 'This call is full (8 people).');
+      const peers = [...room].filter((n) => n !== me.username);
+      if (!room.size) {
+        rateLimit(`call:${me.username}`, 10, 60 * 1000);
+        for (const n of group.members.filter((m) => m !== me.username)) {
+          emit(n, 'groupcall', { ...info, kind: 'invite' });
+          sendPush(n, { title: group.name, body: `${me.name} started a group call`, url: `/#group/${group.id}` });
+        }
+      }
+      room.add(me.username);
+      groupCalls.set(group.id, room);
+      return sendJson(res, 200, { peers });
+    }
+    if (body.kind === 'leave') {
+      room.delete(me.username);
+      if (!room.size) groupCalls.delete(group.id);
+      for (const n of room) emit(n, 'groupcall', { ...info, kind: 'left' });
+      return sendJson(res, 200, {});
+    }
+    if (body.kind !== 'signal' || !room.has(me.username) || !room.has(body.to) || JSON.stringify(body.data || {}).length > 20000) fail(400, 'Unknown call signal.');
+    emit(body.to, 'groupcall', { ...info, kind: 'signal', data: body.data });
+    return sendJson(res, 200, {});
+  }
+
   if (method === 'POST' && first === 'call' && second) {
     const friend = requireFriend(me, second);
     const kinds = ['invite', 'accept', 'decline', 'offer', 'answer', 'ice', 'end'];
@@ -1971,6 +2011,44 @@ async function handleApi(req, res, url) {
       save();
       emit(story.owner, 'refresh');
     }
+    return sendJson(res, 200, {});
+  }
+
+  // Saved stickers are copies, so they stay after the original message disappears.
+  const copyFile = (id, purpose) => storeFile(newId(), fs.readFileSync(filePath(id)), { owner: me.username, type: db.files[id].type, purpose });
+  if (method === 'POST' && first === 'stickers') {
+    me.stickers ||= [];
+    if (body.send) {
+      if (!me.stickers.some((s) => s.id === body.send)) fail(404, 'That sticker is gone.');
+      rateLimit(`message:${me.username}`, 120, 60 * 1000);
+      const extra = () => ({ file: copyFile(body.send, 'sticker'), type: db.files[body.send].type, sticker: true, disappearAfter: body.disappearAfter });
+      if (body.group) addGroupMessage(me, groupFor(me, body.group), extra());
+      else { const friend = requireFriend(me, body.to); addMessage(me, friend, extra()); }
+      return sendJson(res, 200, {});
+    }
+    const m = myMessage(me, body.messageId);
+    if (!m.sticker || !m.file || m.viewOnce || m.deleted) fail(400, 'Only picture stickers can be saved.');
+    if (me.stickers.some((s) => s.from === m.file || s.id === m.file)) return sendJson(res, 200, { already: true });
+    if (me.stickers.length >= 100) fail(409, 'Your collection holds 100 stickers. Remove one first.');
+    me.stickers.unshift({ id: copyFile(m.file, 'collection'), from: m.file });
+    save();
+    return sendJson(res, 200, {});
+  }
+  if (method === 'DELETE' && first === 'stickers' && second) {
+    const found = (me.stickers || []).find((s) => s.id === second);
+    if (!found) fail(404, 'That sticker is gone.');
+    me.stickers.splice(me.stickers.indexOf(found), 1);
+    deleteFile(found.id);
+    save();
+    return sendJson(res, 200, {});
+  }
+
+  if (method === 'DELETE' && first === 'avatar') {
+    if (me.avatar) deleteFile(me.avatar);
+    me.avatar = null;
+    save();
+    emit(me.username, 'refresh');
+    me.friends.forEach((name) => emit(name, 'refresh'));
     return sendJson(res, 200, {});
   }
 

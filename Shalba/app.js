@@ -516,11 +516,22 @@ const logo = () => h('img', { class: 'logo', src: '/icons/icon-192.png', alt: ''
 
 // --------------------------------------------------------------- discover ---
 
+function usernameFinder() {
+  const field = h('input', { type: 'search', placeholder: 'Type a username', 'aria-label': 'Find by username', maxLength: 20 });
+  const find = attempt(async () => {
+    const name = field.value.trim().replace(/^@/, '').toLowerCase();
+    if (name) await openProfile(name);
+  });
+  field.onkeydown = (e) => { if (e.key === 'Enter') find(); };
+  return h('div', {}, field, btn('View profile', find, 'primary'));
+}
+
 async function renderDiscover(main) {
   const page = h('div', { class: 'page discover' });
   main.append(page);
   const suggestion = h('div', {});
   page.append(
+    h('h3', {}, 'Find by username'), usernameFinder(),
     h('h3', {}, 'Suggested for you'), suggestion,
     h('h3', {}, 'Friends nearby'), ...nearbyPanel());
 
@@ -780,7 +791,7 @@ function updateBadges() {
 function preview(m) {
   if (!m) return 'Say hello';
   if (m.deleted) return 'Message unsent';
-  if (m.viewOnce) return m.opened ? 'Opened' : 'View-once media';
+  if (m.viewOnce) return m.opened ? 'Opened' : 'View-once message';
   if (m.card) return `Shared @${m.card.username}`;
   if (m.sticker) return 'Sticker';
   if (m.buzz) return '👋 Buzz';
@@ -952,7 +963,7 @@ function chatOptionsMenu(scope, id, displayName) {
     ...(scope === 'direct' ? [
       { id: 'report', label: 'Report person', run: () => reportDialog(id) },
       { id: 'block', label: 'Block person', run: async () => {
-        if (!window.confirm(`Block @${id}? They will not be able to find or contact you.`)) return;
+        if (!window.confirm(`Block @${id}? They will not be able to find or reach you.`)) return;
         await post(`/api/friends/${id}`, { action: 'block' });
         chatWith = null;
         view = 'friends';
@@ -1056,7 +1067,8 @@ function exportCurrentChat() {
 }
 
 function openShareMenu(who, disappearAfterControl) {
-  const once = h('input', { type: 'checkbox' });
+  const once = h('button', { type: 'button', class: 'once-switch', 'aria-pressed': 'false', onclick: () => { once.checked = !once.checked; once.classList.toggle('on', once.checked); once.setAttribute('aria-pressed', String(once.checked)); } }, h('b', {}, '1'), ' View once');
+  once.checked = false;
   const timer = () => disappearAfterControl.checked || 0;
   const upload = (accept, capture) => () => {
     closeModal();
@@ -1069,7 +1081,7 @@ function openShareMenu(who, disappearAfterControl) {
       file = picked.file;
       const caption = picked.caption;
       toast('Sending…');
-           await api(`/api/upload?${new URLSearchParams({ purpose: 'message', to: who, name: file.name, caption, viewOnce: once.checked ? '1' : '0', disappearAfter: String(timer()), ...replyFields() })}`, { method: 'POST', file });
+           await api(`/api/upload?${new URLSearchParams({ purpose: 'message', to: who, name: file.name, caption, viewOnce: once.checked || picked.viewOnce ? '1' : '0', disappearAfter: String(timer()), ...replyFields() })}`, { method: 'POST', file });
       setReply(null);
       toast('Sent');
     });
@@ -1082,7 +1094,7 @@ function openShareMenu(who, disappearAfterControl) {
     const { latitude, longitude } = spot.coords || spot;
     await say(`📍 My location: https://maps.google.com/?q=${latitude.toFixed(5)},${longitude.toFixed(5)}`);
   };
-  const contact = () => openModal(h('h2', {}, 'Share a contact'),
+  const shareUsername = () => openModal(h('h2', {}, 'Share a username'),
     state.friends.filter((f) => f.username !== who).map((f) => btn(f.name, async () => { closeModal(); await say(`👤 ${f.name}: ${inviteLink(f.username)}`); })),
     state.friends.length < 2 ? h('p', { class: 'muted' }, 'Add another friend first.') : null);
   const row = (name, label, action) => h('button', { type: 'button', class: 'attach-tile', onclick: attempt(action) }, h('span', {}, icon(name)), label);
@@ -1092,13 +1104,12 @@ function openShareMenu(who, disappearAfterControl) {
       row('gallery', 'Gallery', upload('image/*,video/*')),
       row('camera', 'Camera', upload('image/*', 'environment')),
       row('doc', 'Document', upload('.pdf,.txt,.csv,.zip,.docx,.xlsx,.pptx')),
-      row('edit', 'Edit images', upload('image/*')),
       row('pin', 'Location', location_),
-      row('you', 'Username', contact),
+      row('you', 'Username', shareUsername),
     
       tile('audio', 'Audio', upload('audio/*')),
       tile('buzz', 'Buzz', async () => { closeModal(); await post(`/api/messages/${who}`, { buzz: true, viewOnce: once.checked, disappearAfter: timer() }); })),
-    h('label', { class: 'check' }, once, 'View once (applies to everything above)'));
+    once);
 }
 
 // ---------------------------------------------------------------- composer ---
@@ -1146,11 +1157,32 @@ function stickerTray(url, target, disappearAfter) {
   const params = () => ({ ...target, disappearAfter: String(disappearAfter.checked || 0), ...replyFields() });
   const offer = (file) => previewSticker(file, async (picture) => { await uploadSticker(picture, params()); finish(); });
   tray.offer = offer; // pasting into the message box uses this too
+  const collection = h('div', { class: 'collection' });
+  const fill = () => {
+    const ids = state.stickers || [];
+    collection.replaceChildren(h('small', {}, ids.length ? 'My stickers (hold one to remove it)' : 'Double-tap a sticker in a chat to save it here'),
+      ...ids.map((id) => h('button', {
+        type: 'button', 'aria-label': 'Send sticker',
+        onclick: attempt(async () => { await post('/api/stickers', { send: id, ...target, disappearAfter: disappearAfter.checked }); finish(); }),
+        oncontextmenu: attempt(async (e) => { e.preventDefault(); await api(`/api/stickers/${id}`, { method: 'DELETE' }); await refresh(); fill(); }),
+      }, h('img', { src: `/media/${id}`, alt: 'Saved sticker' }))));
+  };
+  fill();
+  tray.addEventListener('refill', fill);
+  tray.append(collection);
   const own = h('div', { class: 'own-stickers' },
     h('button', {
       type: 'button', class: 'own-sticker',
       onclick: () => pickFile(STICKER_TYPES.join(','), () => ({ purpose: 'sticker', ...params() }), finish),
     }, icon('plus'), 'From phone'),
+    btn('✂️ Create', () => {
+      const input = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp' });
+      input.onchange = attempt(async () => {
+        const made = input.files[0] && await waPreview(input.files[0], 'Send sticker');
+        if (made) { await uploadSticker(made.file, params()); finish(); }
+      });
+      input.click();
+    }, 'own-sticker'),
     btn('📋 Paste', async () => offer(await readClipboardPicture()), 'own-sticker'));
   tray.append(
     h('div', { class: 'tray-words' }, WORD_STICKERS.map((word) => btn(word, () => send(word), 'word-sticker'))),
@@ -1241,6 +1273,32 @@ function clockButton(select) {
   return box;
 }
 
+// Press and hold a send button to switch view once on or off; returns a check that swallows the click ending the hold.
+function holdForOnce(button, change) {
+  let timer = null, held = false;
+  button.addEventListener('pointerdown', () => {
+    held = false;
+    timer = setTimeout(() => { held = true; change(button.classList.toggle('once-armed')); }, 500);
+  });
+  for (const type of ['pointerup', 'pointerleave', 'pointercancel']) button.addEventListener(type, () => clearTimeout(timer));
+  button.addEventListener('contextmenu', (e) => e.preventDefault());
+  return () => { const was = held; held = false; return was; };
+}
+
+function onceSend(send) {
+  let held;
+  const button = iconBtn('send', 'Send (hold for view once)', (e) => { if (!held()) send(e); }, 'primary send-action');
+  held = holdForOnce(button, () => {});
+  return button;
+}
+
+function takeOnce(input) {
+  const button = input.closest('.composer')?.querySelector('.send-action');
+  const armed = Boolean(button?.classList.contains('once-armed'));
+  button?.classList.remove('once-armed');
+  return armed;
+}
+
 function composer({ input, tray, disappearAfter, attach, voice, send }) {
   const box = h('div', { class: 'composer' },
     attach,
@@ -1249,7 +1307,7 @@ function composer({ input, tray, disappearAfter, attach, voice, send }) {
       input,
           disappearAfter && clockButton(disappearAfter)),
     voice,
-    iconBtn('send', 'Send', send, `primary send-action`));
+    onceSend(send));
   if (!voice) box.classList.add('no-voice');
   const draftKey = `shalba-draft:${state.me.username}:${chatWith || groupWith}`;
   input.addEventListener('input', () => {
@@ -1327,12 +1385,13 @@ async function renderChats(main) {
   const sendText = attempt(async () => {
     const text = input.value.trim();
     if (!text) return;
+    const armed = takeOnce(input);
     emptied(input);
     const answered = replyingTo;
     const fields = replyFields();
     setReply(null);
     try {
-      await post(`/api/messages/${who}`, { text, disappearAfter: disappearAfter.checked, ...fields });
+      await post(`/api/messages/${who}`, { text, viewOnce: armed, disappearAfter: disappearAfter.checked, ...fields });
     } catch (error) {
       input.value = text; // give the words back if sending failed
       input.dispatchEvent(new Event('input'));
@@ -1499,7 +1558,7 @@ function bubble(m) {
   if (m.deleted) {
     content.push(h('em', { class: 'muted' }, 'Message unsent'));
   } else if (m.viewOnce) {
-    if (m.opened) content.push(h('em', { class: 'muted' }, 'View-once · opened'));
+    if (m.opened || m.openedBy?.includes(state.me.username)) content.push(h('em', { class: 'muted' }, 'View-once · opened'));
     else if (mine) content.push(h('em', {}, 'View-once · sent'));
     else content.push(btn('👁 Open once', () => openOnce(m.id), 'primary'));
   } else if (m.media && m.sticker) {
@@ -1564,7 +1623,7 @@ async function openOnce(id) {
   const blob = await response.blob();
   closeModal();
   shownOnce = URL.createObjectURL(blob);
-  openModal(mediaElement(shownOnce, blob.type, { zoom: false }),
+  openModal(!/^(text|image|video|audio)\//.test(blob.type) ? h('a', { href: shownOnce, download: 'view-once', class: 'link-button' }, 'Save document') : blob.type.startsWith('text/') ? h('p', {}, await blob.text()) : mediaElement(shownOnce, blob.type, { zoom: false }),
     h('p', { class: 'muted' }, 'This disappears when you close it.'));
 }
 
@@ -1639,6 +1698,17 @@ function doubleTapToLove(node, m) {
   node.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target === node) open(); });
   node.addEventListener('click', attempt(async (e) => {
     if (e.target.closest('.actions button, .picker button')) return closeMessageMenus();
+    if (m.sticker && m.media && e.target.closest('img')) {
+      const now = Date.now();
+      const twice = now - last < 350;
+      last = twice ? 0 : now;
+      if (!twice) return;
+      const result = await post('/api/stickers', { messageId: m.id });
+      toast(result.already ? 'Already in your stickers' : 'Added to your stickers');
+      await refresh();
+      document.querySelector('.sticker-tray')?.dispatchEvent(new Event('refill'));
+      return;
+    }
     if (Date.now() - openedAt < 600 || e.target.closest('button, a, audio, video, img, .person')) return;
     const now = Date.now();
     const twice = now - last < 350;
@@ -1747,7 +1817,7 @@ document.addEventListener('touchcancel', settleSwipe);
 async function openMicrophone() {
   try {
          return await navigator.mediaDevices.getUserMedia({
-            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, voiceIsolation: true, sampleRate: { ideal: 16000 }, channelCount: 1 }
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, voiceIsolation: true, sampleRate: { ideal: 48000 }, channelCount: 1 }
     });
   } catch (error) {
     if (error.name === 'NotAllowedError') throw new Error('Allow the microphone in your browser settings to record.');
@@ -1760,7 +1830,7 @@ function newRecorder(stream) {
   const mimeType = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4']
     .find((type) => MediaRecorder.isTypeSupported?.(type));
   try {
-    return new MediaRecorder(stream, { mimeType: type, audioBitsPerSecond: 32000 });
+    return new MediaRecorder(stream, { mimeType: type, audioBitsPerSecond: 96000 });
   } catch {
     return new MediaRecorder(stream);
   }
@@ -1791,10 +1861,8 @@ function showRecBar(chatId) {
   }, 1000);
 
   trash.onclick = () => { stopPreview(); stopRecording(false); };
-  let pressTimer = null, longPressed = false;
-  send.onpointerdown = () => { longPressed = false; pressTimer = setTimeout(() => { longPressed = true; window.recOnce = !window.recOnce; badge.hidden = !window.recOnce; }, 500); };
-  send.onpointerup = send.onpointerleave = () => clearTimeout(pressTimer);
-  send.onclick = () => { if (longPressed) return; stopPreview(); stopRecording(true); };
+  const held = holdForOnce(send, (on) => { window.recOnce = on; badge.hidden = !on; });
+  send.onclick = () => { if (held()) return; stopPreview(); stopRecording(true); };
   mid.onclick = () => {
     if (!recorder) return;
     if (recorder.media.state === 'recording') {
@@ -1857,7 +1925,7 @@ const media = newRecorder(stream);  const chunks = [];
     const ext = blob.type.includes('mp4') ? 'm4a' : blob.type.includes('ogg') ? 'ogg' : 'webm';
     const file = new File([blob], `voice-${Date.now()}.${ext}`, { type: blob.type });
     try {
-     await api(`/api/upload?${new URLSearchParams({ purpose: 'message', to: chatId, name: file.name, viewOnce: '0', disappearAfter: '0', ...replyFields() })}`, { method: 'POST', file });
+     await api(`/api/upload?${new URLSearchParams({ purpose: 'message', ...((state.groups || []).some((g) => g.id === chatId) ? { group: chatId } : { to: chatId }), name: file.name, viewOnce: window.recOnce ? '1' : '0', disappearAfter: '0', ...replyFields() })}`, { method: 'POST', file });
     } catch (err) { toast(err.message); }
   };
   recorder = { media, chunks, chatId, get send() { return media._send; }, set send(v) { media._send = v; } };
@@ -2132,72 +2200,40 @@ function textPicture(text) {
 }
 
 function addMoment() {
-  const file = h('input', { type: 'file', accept: 'image/*,video/*', class: 'upload-input', 'aria-label': 'Add a photo or video' });
-  const preview = h('span', { class: 'moment-preview' }, 'Photo or video');
-  file.onchange = () => {
-    const picked = file.files[0];
-    if (!picked) return;
-    const video = picked.type.startsWith('video/');
-    preview.replaceChildren(h(video ? 'video' : 'img', { src: URL.createObjectURL(picked), ...(video ? { muted: true, autoplay: true, loop: true, playsInline: true } : { alt: 'Your moment' }) }));
-  };
-  const words = h('textarea', { placeholder: 'Type a moment or add a caption…', maxLength: 200, rows: 3, 'aria-label': 'Moment text or caption' });
-  const voice = voiceRecorder();
-  const tags = friendPicker();
   const audience = privacyChoice('Who can see it', state.me.momentAudience, state.me.momentList);
-  const glowColor = h('select', { 'aria-label': 'Profile glow color' },
-    ...CHAT_BACKGROUNDS.map(([name, color]) => h('option', { value: color }, name)));
+  const glowColor = h('select', { 'aria-label': 'Profile glow color' }, ...CHAT_BACKGROUNDS.map(([name, color]) => h('option', { value: color }, name)));
   glowColor.value = CHAT_BACKGROUNDS[1][1];
-
-  const song = h('select', { 'aria-label': 'Music' },
-    h('option', { value: '' }, 'No music'),
-    Music.list.map(([id, title]) => h('option', { value: id }, `🎵 ${title}`)));
-  song.onchange = () => {
-    Music.play(song.value);
-    // The preview stops by itself, or as soon as this box closes.
-    const started = Date.now();
-    const chosen = song.value;
-    const watch = setInterval(() => {
-      if (song.value !== chosen) return clearInterval(watch);
-      if (!song.isConnected || Date.now() - started > 6000) { clearInterval(watch); Music.stop(); }
-    }, 200);
-  };
-
-  const share = btn('Share moment', async () => {
-    if (voice.recording()) throw new Error('Stop the recording first.');
-    let main = file.files[0] || voice.blob();
-    // With no photo, video or voice, the words themselves become the moment.
-    let caption = main ? words.value.trim() : '';
-    if (!main && words.value.trim()) main = await textPicture(words.value.trim());
-    if (!main) throw new Error('Add a photo, video, voice or some words first.');
-           if (main && file.files[0] === main && /^(image|video)\//.test(main.type)) {
-      const picked = await waPreview(main, 'Share');
-      if (!picked) return;
-      main = picked.file;
-      if (picked.caption) caption = picked.caption;
-    }
-     
-    share.disabled = true;
-    try {
-      const { id } = await api(`/api/upload?${new URLSearchParams({
-        purpose: 'story', caption, color: glowColor.value, song: song.value,
-        audience: audience.value(), viewers: audience.chosen().join(','), except: audience.chosen().join(','), tags: tags.chosen().join(','),
-      })}`, { method: 'POST', file: main });
-      if (file.files[0] && voice.blob()) await api(`/api/upload?${new URLSearchParams({ purpose: 'story-voice', story: id })}`, { method: 'POST', file: voice.blob() });
-    } finally { share.disabled = false; }
+  const post_ = async (main, caption = '') => {
+    await api(`/api/upload?${new URLSearchParams({
+      purpose: 'story', caption, color: glowColor.value,
+      audience: audience.value(), viewers: audience.chosen().join(','), except: audience.chosen().join(','),
+    })}`, { method: 'POST', file: main });
     closeModal();
     toast('Moment shared');
     await refresh();
-  }, 'primary');
-
+  };
+  const file = h('input', { type: 'file', accept: 'image/*,video/*', class: 'upload-input', 'aria-label': 'Photo or video' });
+  file.onchange = attempt(async () => {
+    const picked = file.files[0];
+    if (!picked) return;
+    const settings = [audience.value(), audience.chosen()];
+    closeModal();
+    const edited = await waPreview(picked, 'Share');
+    if (!edited) return;
+    audience.value = () => settings[0];
+    audience.chosen = () => settings[1];
+    await post_(edited.file, edited.caption);
+  });
+  const words = h('textarea', { placeholder: 'Type a moment', maxLength: 200, rows: 3, class: 'moment-text', 'aria-label': 'Moment text' });
+  const voice = voiceRecorder();
   openModal(h('h2', {}, 'Add to moment'),
-    h('label', { class: 'moment-circle' }, file, h('span', { class: 'moment-ring' }), preview, h('span', { class: 'moment-plus' }, icon('plus'))),
+    h('label', { class: 'discover-link moment-pick' }, file, icon('camera'), ' Photo or video'),
     words,
+    btn('Share text', async () => { if (!words.value.trim()) throw new Error('Type something first.'); await post_(await textPicture(words.value.trim())); }, 'primary'),
     voice.node,
+    btn('Share voice', async () => { if (voice.recording()) throw new Error('Stop the recording first.'); if (!voice.blob()) throw new Error('Record something first.'); await post_(voice.blob()); }, 'primary'),
     audience.node,
-    h('details', {}, h('summary', {}, 'Tag friends (optional)'),
-      h('p', { class: 'muted' }, 'Tagged friends can see it and get a message.'), tags.node),
-    h('label', { hidden: true }, 'Profile glow color', glowColor),
-    share,
+    h('label', {}, 'Profile glow color', glowColor),
     h('p', { class: 'muted' }, 'Your moment disappears after 24 hours.'));
 }
 
@@ -2214,7 +2250,6 @@ function viewMoments(user, moments) {
   const foot = h('div', { class: 'status-foot' });
   const close = () => {
     clearInterval(clock);
-    Music.stop();
     overlay.remove();
     refresh().catch(() => {});
   };
@@ -2226,7 +2261,6 @@ function viewMoments(user, moments) {
   const show = () => {
     const m = list[index];
     elapsed = 0;
-    Music.stop();
     [...bars.children].forEach((bar, i) => { bar.firstChild.style.width = i < index ? '100%' : '0'; });
     const video = m.type.startsWith('video/');
     const sound = m.type.startsWith('audio/');
@@ -2240,7 +2274,6 @@ function viewMoments(user, moments) {
       voice,
     ].filter(Boolean));
     // Music plays softly when someone is also talking.
-    if (m.song) Music.play(m.song, video || sound || voice ? .04 : .12);
 
     const reply = h('input', { placeholder: `Reply to ${user.name}…`, maxLength: 500, 'aria-label': 'Reply' });
     const send = async (text) => {
@@ -2254,7 +2287,6 @@ function viewMoments(user, moments) {
     foot.replaceChildren(...[
       m.caption ? h('p', { class: 'status-caption' }, m.caption) : null,
       m.tags?.length ? h('p', {}, `🏷️ with ${m.tags.map((t) => t.name).join(', ')}`) : null,
-      m.song ? h('p', {}, `🎵 ${Music.title(m.song)}`) : null,
       own ? h('div', { class: 'row' },
         h('span', { class: 'grow' }, `👁 ${m.views?.length ? `Seen by ${m.views.join(', ')}` : 'No views yet'} · ${m.audience === 'chosen' ? 'picked friends' : 'all friends'}`),
         btn('Delete', async () => { await api(`/api/stories/${m.id}`, { method: 'DELETE' }); close(); }, 'quiet'))
@@ -2311,8 +2343,11 @@ function renderMoments(main) {
     mine
       ? row(state.me, 'My moment', 'Tap to view your moment', () => viewMoments(state.me, mine), 'ring-seen')
       : row(state.me, 'My moment', 'Tap to add a moment', addMoment, ''),
-    [...byPerson.values()].map((list) => row(list[0].user, list[0].user.name, shortTime(list[0].at),
-      () => viewMoments(list[0].user, list), list.every((m) => m.seen) ? 'ring-seen' : 'ring-new')),
+    [['Recent updates', false], ['Viewed updates', true]].map(([label, seen]) => {
+      const lists = [...byPerson.values()].filter((l) => l.every((m) => m.seen) === seen);
+      return lists.length ? [h('p', { class: 'muted' }, label), lists.map((l) => row(l[0].user, l[0].user.name, shortTime(l[0].at),
+        () => viewMoments(l[0].user, l), seen ? 'ring-seen' : 'ring-new'))] : null;
+    }),
     h('button', { type: 'button', class: 'fab', 'aria-label': 'Add a moment', title: 'Add a moment', onclick: addMoment }, icon('plus'))));
 }
 
@@ -2460,6 +2495,13 @@ function renderYou(main) {
     onclick: attempt(() => pickFile('image/*', () => ({ purpose: 'avatar' }))),
   }, avatar(state.me, true), h('span', { class: 'change-badge' }, icon('plus')));
 
+  const removePicture = state.me.avatar ? btn('Remove profile picture', async () => {
+    await api('/api/avatar', { method: 'DELETE' });
+    toast('Profile picture removed');
+    await refresh();
+    render();
+  }, 'quiet') : null;
+
   const gallery = () => [
     h('div', { class: 'box' },
       caption,
@@ -2500,6 +2542,7 @@ function renderYou(main) {
   page.append(
     h('div', { class: 'profile-head' },
       changePicture,
+      removePicture,
       h('h2', {}, state.me.name),
       h('p', { class: 'muted' }, `@${state.me.username}`),
       btn('Share my username', () => shareProfile(state.me.username))),
@@ -2876,7 +2919,7 @@ async function renderProfile(main) {
           btn('Report', () => reportDialog(u), 'quiet'),
           person.relationship === 'friend' && btn('Remove friend', confirmThen(`Remove @${u}?`, 'remove'), 'quiet'),
           btn('Block', async () => {
-            if (!window.confirm(`Block @${u}? They will not be able to find or contact you.`)) return;
+            if (!window.confirm(`Block @${u}? They will not be able to find or reach you.`)) return;
             await post(`/api/friends/${u}`, { action: 'block' });
             view = 'friends';
             await refresh();
@@ -2922,6 +2965,7 @@ function connect() {
   on('message', (m) => {
     const other = m.from === state.me.username ? m.to : m.from;
     if (m.from !== state.me.username) notifyMessage(m);
+    if (m.buzz && m.from !== state.me.username && Date.now() - m.at < 15000) navigator.vibrate?.([400, 150, 400]);
     if (view === 'chats' && chatWith === other) {
       if (m.from === other) chatParts && (chatParts.typing.textContent = '');
       upsertMessage(m);
@@ -2960,6 +3004,7 @@ function connect() {
     if (chatParts) drawMessages();
     refresh().catch(() => {});
   });
+  on('groupcall', (event) => handleGroupCall(event).catch((e) => toast(e.message)));
   on('call', (signal) => handleCallSignal(signal).catch(() => {}));
   let typingTimer;
   on('typing', ({ from }) => {
@@ -3262,12 +3307,13 @@ async function renderGroupChat(main, id) {
   const disappearAfter = timerSelect();
   const send = attempt(async () => {
     const text = input.value.trim(); if (!text) return;
+    const armed = takeOnce(input);
     emptied(input);
     const answered = replyingTo;
     const fields = replyFields();
     setReply(null);
     try {
-      await post(`/api/groups/${id}/messages`, { text, disappearAfter: disappearAfter.checked, ...fields });
+      await post(`/api/groups/${id}/messages`, { text, viewOnce: armed, disappearAfter: disappearAfter.checked, ...fields });
     } catch (error) {
       input.value = text;
       input.dispatchEvent(new Event('input'));
@@ -3278,10 +3324,11 @@ async function renderGroupChat(main, id) {
   section.append(h('header', {}, iconBtn('back', 'Back to groups', leaveChat, 'quiet'),
     groupImage,
     h('div', { class: 'grow' }, groupTitle, h('small', {}, `${group.members} members`)),
+    iconBtn('phone', 'Group call', attempt(() => joinGroupCall(id, group.name)), 'quiet'),
     chatOptionsMenu('group', id, group.chat?.title || group.name)),
     searchInput, pinnedBanner, feed, replyBar());
   const tray = stickerTray(`/api/groups/${id}/messages`, { group: id }, disappearAfter);
-  section.append(tray, composer({ input, tray, disappearAfter, send }));
+  section.append(tray, composer({ input, tray, disappearAfter, send, voice: iconBtn('mic', 'Record a voice note', (e) => toggleRecording(id, e.currentTarget), 'voice-action') }));
   main.append(section);
   chatParts = {
     feed, username: null, groupId: id, id, scope: 'group',
@@ -3379,7 +3426,12 @@ function callButtons() {
 function makePeer() {
   const pc = new RTCPeerConnection({ iceServers: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }] });
   call.pc = pc;
-  call.stream.getTracks().forEach((t) => pc.addTrack(t, call.stream));
+  call.stream.getTracks().forEach((t) => {
+    const sender = pc.addTrack(t, call.stream);
+    if (t.kind !== 'audio') return;
+    const params = sender.getParameters();
+    if (params.encodings?.length) { params.encodings[0].maxBitrate = 64000; sender.setParameters(params).catch(() => {}); }
+  });
   call.audio = h('audio', { autoplay: true });
   document.body.append(call.audio);
   pc.ontrack = (e) => { call.audio.srcObject = e.streams[0]; call.audio.play().catch(() => {}); };
@@ -3458,164 +3510,188 @@ async function handleCallSignal({ from, name, kind, data }) {
   }
 }
 // WhatsApp-style preview: edit and caption on one page, then send.
+// Full-screen photo and video editor, used by chat sharing and Moments.
 function waPreview(file, sendLabel = 'Send') {
-  if (!/^(image|video)\//.test(file.type) || file.type === 'image/gif') {
-    return Promise.resolve({ file, caption: '' });
-  }
+  const video = file.type.startsWith('video/');
+  if (!video && (!file.type.startsWith('image/') || file.type === 'image/gif')) return Promise.resolve({ file, caption: '' });
   return new Promise((resolve) => {
     const layer = document.getElementById('modal-layer');
     const url = URL.createObjectURL(file);
-    const caption = h('input', { placeholder: 'Add a caption…', maxLength: 200, style: 'flex:1' });
-    let mode = '', color = '#ffffff', rotation = 0, flipped = false, aspect = null, filter = 'none';
-    const strokes = [], texts = [];
-    const finish = (result) => { URL.revokeObjectURL(url); layer.replaceChildren(); layer.hidden = true; resolve(result); };
-
-    const bar = h('div', { class: 'wa-bar' });
-    const tool = (label, action) => btn(label, () => { action(); drawBar(); }, 'quiet');
-    const colors = ['#ffffff', '#000000', '#ff3b30', '#ff9500', '#ffcc00', '#34c759', '#0a84ff', '#bf5af2'];
-    const dots = () => colors.map((c) => h('button', {
-      type: 'button', 'aria-label': c,
-      style: `width:30px;height:30px;border-radius:50%;background:${c};border:2px solid ${color === c ? '#7ca9d2' : 'transparent'}`,
-      onclick: () => { color = c; drawBar(); },
-    }));
-
-    let media, redraw = () => {}, exportFile = async () => file;
-    if (file.type.startsWith('video/')) {
-    media = h('video', { src: url, controls: true, playsInline: true, class: 'wa-media' });
-      const start = h('input', { type: 'range', min: 0, step: 0.1, value: 0, style: 'flex:1' });
-      const end = h('input', { type: 'range', min: 0, step: 0.1, value: 0, style: 'flex:1' });
-      const label = h('span', {}, '');
-      const sync = () => { label.textContent = `${Number(start.value).toFixed(1)}s – ${Number(end.value).toFixed(1)}s`; };
-      media.onloadedmetadata = () => { start.max = end.max = media.duration; end.value = media.duration; sync(); };
-      start.oninput = () => { if (+start.value > +end.value - 0.5) start.value = +end.value - 0.5; media.currentTime = +start.value; sync(); };
-      end.oninput = () => { if (+end.value < +start.value + 0.5) end.value = +start.value + 0.5; sync(); };
-      drawBar = () => bar.replaceChildren(h('span', {}, '✂️'), start, end, label);
-      exportFile = async () => {
-        if (+start.value <= 0.05 && +end.value >= media.duration - 0.05) return file;
-        toast('Trimming video…');
-        return trimRange(file, +start.value, +end.value);
-      };
-    } else {
-      const img = new Image();
-      const canvas = h('canvas', { class: 'wa-media', style: 'touch-action:none' });
-      media = canvas;
-      function render(target, maxDim) {
-        const side = rotation % 180 !== 0;
-        const fullW = side ? img.naturalHeight : img.naturalWidth;
-        const fullH = side ? img.naturalWidth : img.naturalHeight;
-        let cropW = fullW, cropH = fullH;
-        if (aspect) { if (fullW / fullH > aspect) cropW = Math.round(fullH * aspect); else cropH = Math.round(fullW / aspect); }
-        const scale = Math.min(1, maxDim / Math.max(cropW, cropH));
-        target.width = Math.max(1, Math.round(cropW * scale));
-        target.height = Math.max(1, Math.round(cropH * scale));
-        const tmp = document.createElement('canvas'); tmp.width = fullW; tmp.height = fullH;
-        const t = tmp.getContext('2d');
-        t.translate(fullW / 2, fullH / 2); t.rotate(rotation * Math.PI / 180);
-        if (flipped) t.scale(-1, 1);
-        t.drawImage(img, -img.naturalWidth / 2, -img.naturalHeight / 2);
-        const ctx = target.getContext('2d');
-        ctx.filter = filter;
-        ctx.drawImage(tmp, (fullW - cropW) / 2, (fullH - cropH) / 2, cropW, cropH, 0, 0, target.width, target.height);
-        ctx.filter = 'none'; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-        for (const s of strokes) {
-          ctx.strokeStyle = s.color; ctx.lineWidth = Math.max(2, target.width * 0.008);
-          ctx.beginPath();
-          s.points.forEach(([x, y], i) => i ? ctx.lineTo(x * target.width, y * target.height) : ctx.moveTo(x * target.width, y * target.height));
-          ctx.stroke();
-        }
-        ctx.textAlign = 'center'; ctx.font = `700 ${Math.round(target.width * 0.07)}px system-ui`;
-        for (const item of texts) {
-          ctx.lineWidth = Math.max(2, target.width * 0.008); ctx.strokeStyle = 'rgba(0,0,0,.55)';
-          ctx.strokeText(item.text, item.x * target.width, item.y * target.height);
-          ctx.fillStyle = item.color; ctx.fillText(item.text, item.x * target.width, item.y * target.height);
-        }
+    const source = h(video ? 'video' : 'img', { src: url });
+    if (video) Object.assign(source, { playsInline: true, muted: true, preload: 'auto' });
+    const canvas = h('canvas', {}), base = document.createElement('canvas');
+    let rotation = 0, mode = '', color = '#ffffff', start = 0, end = 0, sound = true, frame = 0, drag = null;
+    let crop = { x: 0, y: 0, w: 1, h: 1 };
+    const marks = [];
+    const finish = (result) => { cancelAnimationFrame(frame); source.pause?.(); URL.revokeObjectURL(url); layer.replaceChildren(); layer.hidden = true; resolve(result); };
+    // Draws the turned picture with the drawings and text on top.
+    const compose = () => {
+      const w = source.videoWidth || source.naturalWidth, hgt = source.videoHeight || source.naturalHeight;
+      if (!w) return false;
+      const k = Math.min(1, (video ? 960 : 2048) / Math.max(w, hgt)), sw = w * k, sh = hgt * k, side = rotation % 180 !== 0;
+      const bw = Math.round(side ? sh : sw), bh = Math.round(side ? sw : sh);
+      if (base.width !== bw || base.height !== bh) { base.width = bw; base.height = bh; }
+      const c = base.getContext('2d');
+      c.save(); c.translate(bw / 2, bh / 2); c.rotate(rotation * Math.PI / 180); c.drawImage(source, -sw / 2, -sh / 2, sw, sh); c.restore();
+      for (const m of marks) {
+        c.strokeStyle = c.fillStyle = m.color;
+        if (m.text) { c.font = `bold ${bw / 14}px sans-serif`; c.textAlign = 'center'; c.fillText(m.text, m.x * bw, m.y * bh); continue; }
+        c.lineWidth = bw / 90; c.lineCap = c.lineJoin = 'round'; c.beginPath();
+        m.points.forEach(([x, y], i) => c[i ? 'lineTo' : 'moveTo'](x * bw, y * bh)); c.stroke();
       }
-      redraw = () => render(canvas, 900);
-      let drawing = null;
-      const point = (e) => { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]; };
-      canvas.addEventListener('pointerdown', (e) => {
-        if (mode === 'draw') { canvas.setPointerCapture(e.pointerId); drawing = { color, points: [point(e)] }; strokes.push(drawing); }
-        if (mode === 'text' && texts.length) { const [x, y] = point(e); Object.assign(texts[texts.length - 1], { x, y }); redraw(); }
-      });
-      canvas.addEventListener('pointermove', (e) => { if (drawing) { drawing.points.push(point(e)); redraw(); } });
-      canvas.addEventListener('pointerup', () => { drawing = null; });
-      img.onload = redraw;
-      img.src = url;
-      exportFile = () => new Promise((done) => {
-        if (!strokes.length && !texts.length && !rotation && !flipped && !aspect && filter === 'none') return done(file);
-        const out = document.createElement('canvas'); render(out, 2048);
-        const type = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
-        out.toBlob((blob) => done(blob
-          ? new File([blob], file.name.replace(/\.[^.]+$/, '') + (type === 'image/png' ? '.png' : '.jpg'), { type })
-          : file), type, 0.92);
-      });
-    }
-
-    function drawBar() {
-      if (file.type.startsWith('video/')) return; // trim bar stays
+      return true;
+    };
+    const paint = () => {
+      if (!compose()) return;
+      if (canvas.width !== base.width || canvas.height !== base.height) { canvas.width = base.width; canvas.height = base.height; }
+      const c = canvas.getContext('2d'), W = canvas.width, H = canvas.height;
+      c.drawImage(base, 0, 0);
+      const x = crop.x * W, y = crop.y * H, w = crop.w * W, hgt = crop.h * H;
+      c.fillStyle = 'rgba(3,10,22,.65)';
+      c.fillRect(0, 0, W, y); c.fillRect(0, y + hgt, W, H - y - hgt); c.fillRect(0, y, x, hgt); c.fillRect(x + w, y, W - x - w, hgt);
+      if (mode !== 'crop') return;
+      c.strokeStyle = '#fff'; c.lineWidth = W / 200; c.strokeRect(x, y, w, hgt);
+      c.lineWidth = W / 500;
+      for (const t of [1 / 3, 2 / 3]) { c.strokeRect(x + w * t, y, 0, hgt); c.strokeRect(x, y + hgt * t, w, 0); }
+      c.fillStyle = '#fff';
+      for (const cx of [x, x + w]) for (const cy of [y, y + hgt]) c.fillRect(cx - W / 50, cy - W / 50, W / 25, W / 25);
+    };
+    const loop = () => {
+      if (video && !source.paused && source.currentTime >= end) source.currentTime = start;
+      paint(); frame = requestAnimationFrame(loop);
+    };
+    const at = (e) => {
+      const r = canvas.getBoundingClientRect(), clamp = (v) => Math.min(1, Math.max(0, v));
+      return [clamp((e.clientX - r.left) / r.width), clamp((e.clientY - r.top) / r.height)];
+    };
+    canvas.onpointerdown = (e) => {
+      const [x, y] = at(e);
+      canvas.setPointerCapture(e.pointerId);
       if (mode === 'crop') {
-        bar.replaceChildren(
-          tool('⟳', () => { rotation = (rotation + 90) % 360; redraw(); }),
-          tool('⇋', () => { flipped = !flipped; redraw(); }),
-          ...[['Original', null], ['1:1', 1], ['4:5', 4 / 5], ['9:16', 9 / 16], ['16:9', 16 / 9]]
-            .map(([label, value]) => tool(label, () => { aspect = value; redraw(); })));
-      } else if (mode === 'filter') {
-        bar.replaceChildren(...[['Normal', 'none'], ['Vivid', 'saturate(160%) contrast(110%)'],
-          ['Mono', 'grayscale(100%)'], ['Warm', 'sepia(45%) saturate(130%)'], ['Cool', 'hue-rotate(15deg) saturate(120%)'],
-          ['Bright', 'brightness(118%)']].map(([label, value]) => tool(label, () => { filter = value; redraw(); })));
-      } else if (mode === 'draw' || mode === 'text') bar.replaceChildren(...dots());
-      else bar.replaceChildren();
-    }
-
-   const top = h('div', { class: 'wa-top' },
-    file.type.startsWith('image/') ? h('div', { class: 'wa-tools' },
-        tool('⛶', () => { mode = mode === 'crop' ? '' : 'crop'; }),
-        tool('✨', () => { mode = mode === 'filter' ? '' : 'filter'; }),
-        tool('T', () => {
-          mode = 'text';
-          const text = prompt('Type your text, then tap the photo where it should go');
-          if (text?.trim()) { texts.push({ text: text.trim().slice(0, 60), color, x: 0.5, y: 0.5 }); redraw(); }
-        }),
-        tool('✏️', () => { mode = mode === 'draw' ? '' : 'draw'; }),
-        tool('↩️', () => { if (strokes.length) strokes.pop(); else texts.pop(); redraw(); })) : null);
-    const bottom = h('div', { class: 'wa-bottom' }, caption,
-      btn('➤', async () => finish({ file: await exportFile(), caption: caption.value.trim() }), 'primary'));
-    bottom.lastChild.title = sendLabel;
-      layer.replaceChildren(h('div', { class: 'wa-editor' }, top, media, bar, bottom));
-    layer.hidden = false;
-    drawBar();
-  });
-}
-
-async function trimRange(file, s, e) {
-  const url = URL.createObjectURL(file);
-  const video = document.createElement('video');
-  video.src = url; video.playsInline = true; video.muted = false;
-  try {
-    await new Promise((r, rej) => { video.onloadedmetadata = r; video.onerror = rej; });
-    video.currentTime = s;
-    await new Promise((r) => video.addEventListener('seeked', r, { once: true }));
-    const stream = video.captureStream();
-    const mime = ['video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm']
-      .find((m) => MediaRecorder.isTypeSupported(m));
-    const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
-    const chunks = [];
-    recorder.ondataavailable = (ev) => ev.data.size && chunks.push(ev.data);
-    const stopped = new Promise((r) => recorder.onstop = r);
-    recorder.start(250);
-    await video.play();
-    await new Promise((r) => {
-      const check = () => { if (video.currentTime >= e || video.ended) r(); else requestAnimationFrame(check); };
-      check();
+        // Drag the nearest corner; the opposite corner stays put.
+        drag = { ax: x < crop.x + crop.w / 2 ? crop.x + crop.w : crop.x, ay: y < crop.y + crop.h / 2 ? crop.y + crop.h : crop.y };
+      } else if (mode === 'draw') { drag = { color, points: [[x, y]] }; marks.push(drag); }
+      else if (video) { if (source.paused) source.play().catch(() => {}); else source.pause(); }
+    };
+    canvas.onpointermove = (e) => {
+      if (!drag) return;
+      const [x, y] = at(e);
+      if (mode === 'draw') drag.points.push([x, y]);
+      else crop = { x: Math.min(x, drag.ax), y: Math.min(y, drag.ay), w: Math.max(.1, Math.abs(x - drag.ax)), h: Math.max(.1, Math.abs(y - drag.ay)) };
+    };
+    canvas.onpointerup = canvas.onpointercancel = () => { drag = null; };
+    const tool = (label, name, action) => h('button', { type: 'button', 'aria-label': name, title: name, onclick: (e) => action(e.currentTarget) }, label);
+    const setMode = (next, button) => {
+      mode = mode === next ? '' : next;
+      top.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === button && mode !== ''));
+      dots.hidden = mode !== 'draw';
+    };
+    const dots = h('div', { class: 'wa-bar', hidden: true }, ['#ffffff', '#061326', '#4b9de3', '#1766aa', '#8495a9'].map((value) =>
+      h('button', { type: 'button', class: 'wa-color', style: `background:${value}`, 'aria-label': 'Colour', onclick: () => { color = value; } })));
+    const top = h('div', { class: 'wa-top' }, tool('✕', 'Close', () => finish(null)), h('div', { class: 'tools' },
+      video ? tool('🔊', 'Sound on or off', (b) => { sound = !sound; b.textContent = sound ? '🔊' : '🔇'; }) : null,
+      tool('⛶', 'Crop', (b) => setMode('crop', b)),
+      tool('⟳', 'Rotate', () => { rotation = (rotation + 90) % 360; crop = { x: 0, y: 0, w: 1, h: 1 }; }),
+      tool('T', 'Text', () => { const text = prompt('Type your text'); if (text?.trim()) marks.push({ text: text.trim().slice(0, 60), color, x: .5, y: .5 }); }),
+      tool('✎', 'Draw', (b) => setMode('draw', b)),
+      tool('↶', 'Undo', () => marks.pop())));
+    const trim = h('div', { class: 'wa-trim', hidden: true });
+    const caption = h('input', { placeholder: 'Add a caption…', maxLength: 200 });
+    const send = onceSend(async () => {
+      const viewOnce = send.classList.contains('once-armed');
+      send.disabled = true;
+      try {
+        const changed = marks.length || rotation || crop.w < 1 || crop.h < 1 || (video && (!sound || start > .1 || end < source.duration - .1));
+        const out = changed ? await exportEdit() : file;
+        finish({ file: out, caption: caption.value.trim(), viewOnce });
+      } catch (error) { send.disabled = false; toast(error.message); }
     });
-    video.pause(); recorder.stop(); await stopped;
-    const type = recorder.mimeType || 'video/webm';
-    const ext = type.includes('mp4') ? 'mp4' : 'webm';
-    return new File(chunks, file.name.replace(/\.[^.]+$/, '') + `-trimmed.${ext}`, { type });
-  } catch {
-    toast('Trimming failed on this browser, sending the full video.');
-    return file;
-  } finally { URL.revokeObjectURL(url); }
+    send.title = `${sendLabel} (hold for view once)`;
+    async function exportEdit() {
+      cancelAnimationFrame(frame);
+      const out = document.createElement('canvas');
+      const cut = () => {
+        compose();
+        const w = Math.max(2, Math.round(crop.w * base.width / 2) * 2), hgt = Math.max(2, Math.round(crop.h * base.height / 2) * 2);
+        if (out.width !== w || out.height !== hgt) { out.width = w; out.height = hgt; }
+        out.getContext('2d').drawImage(base, crop.x * base.width, crop.y * base.height, crop.w * base.width, crop.h * base.height, 0, 0, w, hgt);
+      };
+      const name = file.name.replace(/\.[^.]+$/, '');
+      if (!video) {
+        cut();
+        const blob = await new Promise((done) => out.toBlob(done, 'image/jpeg', .92));
+        return new File([blob], `${name}.jpg`, { type: 'image/jpeg' });
+      }
+      try {
+        // Videos are re-recorded from the canvas, so this takes as long as the clip.
+        toast('Preparing video…');
+        source.pause();
+        await new Promise((done) => { source.onseeked = done; source.currentTime = start || .001; });
+        cut();
+        const stream = out.captureStream(30);
+        source.muted = !sound;
+        if (sound) source.captureStream?.().getAudioTracks().forEach((t) => stream.addTrack(t));
+        const mime = ['video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm'].find((m) => MediaRecorder.isTypeSupported(m));
+        const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined), chunks = [];
+        recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+        const stopped = new Promise((done) => { recorder.onstop = done; });
+        recorder.start(250);
+        await source.play();
+        await new Promise((done) => { const step = () => { cut(); if (source.currentTime >= end || source.ended) done(); else requestAnimationFrame(step); }; step(); });
+        source.pause(); recorder.stop(); await stopped;
+        const type = (recorder.mimeType || 'video/webm').split(';')[0];
+        return new File(chunks, `${name}.${type.includes('mp4') ? 'mp4' : 'webm'}`, { type });
+      } catch {
+        loop();
+        throw new Error('This browser could not edit the video. Try again, or send it unedited.');
+      }
+    }
+    if (video) source.onloadedmetadata = () => {
+      end = source.duration; source.currentTime = .001;
+      if (!Number.isFinite(end)) return;
+      const total = source.duration, gap = Math.min(1, total);
+      const clock = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+      const frames = h('div', { class: 'trim-frames' }), label = h('span', { class: 'trim-time' });
+      const box = h('div', { class: 'trim-box' }, h('i', {}), h('i', {}));
+      const strip = h('div', { class: 'trim-strip', 'aria-label': 'Trim video' }, frames, box);
+      const update = () => {
+        box.style.left = `${start / total * 100}%`;
+        box.style.width = `${(end - start) / total * 100}%`;
+        label.textContent = `${clock(start)} – ${clock(end)}`;
+      };
+      let side = null;
+      const move = (e) => {
+        const r = strip.getBoundingClientRect(), t = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * total;
+        side ||= Math.abs(t - start) < Math.abs(t - end) ? 'start' : 'end';
+        if (side === 'start') start = Math.max(0, Math.min(t, end - gap));
+        else end = Math.min(total, Math.max(t, start + gap));
+        source.pause();
+        source.currentTime = side === 'start' ? start : end;
+        update();
+      };
+      strip.onpointerdown = (e) => { side = null; strip.setPointerCapture(e.pointerId); move(e); };
+      strip.onpointermove = (e) => { if (strip.hasPointerCapture(e.pointerId)) move(e); };
+      trim.replaceChildren(strip, label);
+      update();
+      // Frame pictures come from a second copy, so the preview is not disturbed.
+      const copy = h('video', { src: url });
+      copy.muted = true;
+      copy.preload = 'auto';
+      copy.onloadeddata = async () => {
+        for (let n = 0; n < 8; n++) {
+          await new Promise((done) => { copy.onseeked = done; copy.currentTime = total * (n + .5) / 8; });
+          const shot = h('canvas', { width: 60, height: 80 });
+          shot.getContext('2d').drawImage(copy, 0, 0, 60, 80);
+          frames.append(shot);
+        }
+      };
+      trim.hidden = false;
+    };
+    layer.replaceChildren(h('div', { class: 'wa-editor' }, top, trim, h('div', { class: 'wa-stage' }, canvas), dots,
+      h('div', { class: 'wa-bottom' }, caption, send)));
+    layer.hidden = false;
+    loop();
+  });
 }
 
 
@@ -3626,3 +3702,96 @@ new MutationObserver(() => {
     if (SEND_LABELS.includes(b.textContent.trim())) b.classList.add('wa-send');
   });
 }).observe(document.body, { childList: true, subtree: true });
+
+// Group voice calls: everyone in the call connects directly to everyone else.
+let groupCall = null;
+const groupSignal = (body) => post(`/api/groupcall/${groupCall.id}`, body);
+
+function groupCallScreen(title, ...buttons) {
+  const layer = document.getElementById('call-layer');
+  layer.replaceChildren(h('div', { class: 'call' }, h('h2', {}, title), h('p', { class: 'status' }, 'Group voice call'), h('div', { class: 'row' }, buttons)));
+  layer.hidden = false;
+}
+
+function closeGroupCallScreen() {
+  const layer = document.getElementById('call-layer');
+  layer.replaceChildren();
+  layer.hidden = true;
+}
+
+function leaveGroupCall() {
+  if (!groupCall) return;
+  groupSignal({ kind: 'leave' }).catch(() => {});
+  groupCall.peers.forEach(({ pc, audio }) => { pc.close(); audio.srcObject = null; });
+  groupCall.stream.getTracks().forEach((t) => t.stop());
+  groupCall = null;
+  closeGroupCallScreen();
+}
+
+function groupPeer(name) {
+  let peer = groupCall.peers.get(name);
+  if (peer) return peer;
+  const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+  const audio = new Audio();
+  audio.autoplay = true;
+  peer = { pc, audio, waiting: [] };
+  groupCall.peers.set(name, peer);
+  groupCall.stream.getTracks().forEach((t) => pc.addTrack(t, groupCall.stream));
+  pc.ontrack = (e) => { audio.srcObject = e.streams[0]; audio.play().catch(() => {}); };
+  pc.onicecandidate = (e) => { if (e.candidate && groupCall) groupSignal({ kind: 'signal', to: name, data: { ice: e.candidate } }).catch(() => {}); };
+  return peer;
+}
+
+async function joinGroupCall(id, title) {
+  if (groupCall) return;
+  const stream = await openMicrophone();
+  groupCall = { id, stream, peers: new Map() };
+  try {
+    const { peers } = await groupSignal({ kind: 'join' });
+    const mute = btn('Mute', () => {
+      const track = stream.getAudioTracks()[0];
+      track.enabled = !track.enabled;
+      mute.textContent = track.enabled ? 'Mute' : 'Unmute';
+    });
+    groupCallScreen(title, mute, btn('Leave', leaveGroupCall, 'danger'));
+    for (const name of peers) {
+      const { pc } = groupPeer(name);
+      await pc.setLocalDescription(await pc.createOffer());
+      await groupSignal({ kind: 'signal', to: name, data: { sdp: pc.localDescription } });
+    }
+  } catch (error) {
+    leaveGroupCall();
+    throw error;
+  }
+}
+
+async function handleGroupCall({ kind, group, groupName, from, name, data }) {
+  if (kind === 'invite') {
+    if (groupCall || !document.getElementById('call-layer').hidden) return;
+    navigator.vibrate?.([400, 150, 400]);
+    groupCallScreen(`${name} is calling ${groupName}`,
+      btn('Join', () => { closeGroupCallScreen(); return joinGroupCall(group, groupName); }, 'primary'),
+      btn('Decline', closeGroupCallScreen, 'danger'));
+    return;
+  }
+  if (groupCall?.id !== group) return;
+  if (kind === 'left') {
+    const peer = groupCall.peers.get(from);
+    if (peer) { peer.pc.close(); peer.audio.srcObject = null; groupCall.peers.delete(from); }
+    return;
+  }
+  const peer = groupPeer(from);
+  if (data.ice) {
+    if (peer.pc.remoteDescription) await peer.pc.addIceCandidate(data.ice);
+    else peer.waiting.push(data.ice);
+    return;
+  }
+  await peer.pc.setRemoteDescription(data.sdp);
+  for (const ice of peer.waiting.splice(0)) await peer.pc.addIceCandidate(ice);
+  if (data.sdp.type === 'offer') {
+    await peer.pc.setLocalDescription(await peer.pc.createAnswer());
+    await groupSignal({ kind: 'signal', to: from, data: { sdp: peer.pc.localDescription } });
+  }
+}
+
+window.addEventListener('pagehide', leaveGroupCall);
