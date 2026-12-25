@@ -3867,3 +3867,12 @@ async function trimRange(file, s, e) {
     return file;
   } finally { URL.revokeObjectURL(url); }
 }
+
+
+// Every send button in the app gets the blue oval.
+const SEND_LABELS = ['Send', '➤', 'Share moment', 'Post', 'Send to view once'];
+new MutationObserver(() => {
+  document.querySelectorAll('button:not(.wa-send)').forEach((b) => {
+    if (SEND_LABELS.includes(b.textContent.trim())) b.classList.add('wa-send');
+  });
+}).observe(document.body, { childList: true, subtree: true });
