@@ -1136,3 +1136,11 @@ fieldset.privacy-choice { border: 1px solid var(--line); border-radius: 18px; pa
 
 .composer { align-items: flex-end; }
 .composer textarea { field-sizing: content; height: auto; min-height: 42px; max-height: calc(5 * 1.4em + 1.2rem); line-height: 1.4; overflow-y: auto; }
+
+.msg-audio{display:flex;align-items:center;gap:8px;min-width:220px;max-width:280px;padding:4px 2px}
+.msg-audio audio{display:none}
+.voice-play{flex:0 0 auto;width:38px;height:38px;border:0;border-radius:50%;display:grid;place-items:center;background:var(--accent,#00a884);color:#fff;cursor:pointer}
+.voice-bars{display:flex;align-items:center;gap:2px;flex:1;height:28px}
+.voice-bars span{width:3px;border-radius:2px;background:currentColor;opacity:.35}
+.voice-bars span.played{background:var(--accent,#00a884);opacity:1}
+.voice-time{font-size:12px;opacity:.75;min-width:32px;text-align:right}
