@@ -889,7 +889,7 @@ const ICONS = {
   play: 'M8 5v14l11-7z',
 pause: 'M6 5h4v14H6zM14 5h4v14h-4z',
   stop: 'M7 7h10v10H7z',
-  send: 'M2 4l17 8-17 8 3-8zM5 12h14',
+   send: 'M4 4l17 8-17 8 3-8zM7 12h14',
 };
 
 function icon(name) {
