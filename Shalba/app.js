@@ -1339,17 +1339,17 @@ function openShareMenu(who, disappearAfterControl) {
   const contact = () => openModal(h('h2', {}, 'Share a contact'),
     state.friends.filter((f) => f.username !== who).map((f) => btn(f.name, async () => { closeModal(); await say(`👤 ${f.name}: ${inviteLink(f.username)}`); })),
     state.friends.length < 2 ? h('p', { class: 'muted' }, 'Add another friend first.') : null);
-  const row = (name, label, action) => h('button', { type: 'button', class: 'wa-row', onclick: attempt(action) }, h('span', {}, icon(name)), label);
+  const row = (name, label, action) => h('button', { type: 'button', class: 'attach-tile', onclick: attempt(action) }, h('span', {}, icon(name)), label);
   const tile = (name, label, action) => h('button', { type: 'button', class: 'attach-tile', onclick: attempt(action) }, h('span', {}, icon(name)), label);
   openModal(
-    h('div', { class: 'wa-sheet' },
+    h('div', { class: 'attach-grid' },
       row('gallery', 'Gallery', upload('image/*,video/*')),
       row('camera', 'Camera', upload('image/*', 'environment')),
       row('doc', 'Document', upload('.pdf,.txt,.csv,.zip,.docx,.xlsx,.pptx')),
       row('edit', 'Edit images', upload('image/*')),
       row('pin', 'Location', location_),
-      row('you', 'Username', contact)),
-    h('div', { class: 'attach-grid' },
+      row('you', 'Username', contact),
+    
       tile('audio', 'Audio', upload('audio/*')),
       tile('buzz', 'Buzz', async () => { closeModal(); await post(`/api/messages/${who}`, { buzz: true, viewOnce: once.checked, disappearAfter: timer() }); })),
     h('label', { class: 'check' }, once, 'View once (applies to everything above)'));
