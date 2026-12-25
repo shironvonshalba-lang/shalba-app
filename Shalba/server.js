@@ -339,7 +339,7 @@ function publicMessage(m) {
     id: m.id, from: m.from, to: m.to, at: m.at, read: m.read,
     expiresAt: m.expiresAt || null,
     text: m.deleted ? '' : m.text,
-    media: !hidden && m.file ? { url: `/media/${m.file}`, type: m.type, voice: m.voice } : null,
+   media: !hidden && m.file ? { url: `/media/${m.file}`, type: m.type, voice: Boolean(m.voice) || String(m.type || '').startsWith('audio/') } : null,
     viewOnce: Boolean(m.viewOnce) && !m.deleted,
     opened: Boolean(m.opened),
     card: !m.deleted && m.card && findUser(m.card) ? card(findUser(m.card)) : null,
