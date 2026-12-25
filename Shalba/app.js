@@ -1601,6 +1601,7 @@ async function renderChats(main) {
       chatAvatar,
       h('div', { class: 'grow chat-name' }, chatTitle,
         h('small', {}, h('span', { 'data-status': who }, friend.online ? 'online' : 'offline'), ' ', streakTag(friend.streak))),
+      btn('📞', () => startCall(who, friend.name), 'quiet call-action'),
       chatOptionsMenu('direct', who, initialSettings.title || friend.name)),
     searchInput, pinnedBanner, feed,
     typing,
@@ -3210,7 +3211,7 @@ function connect() {
     if (chatParts) drawMessages();
     refresh().catch(() => {});
   });
-
+  on('call', (signal) => handleCallSignal(signal).catch(() => {}));
   let typingTimer;
   on('typing', ({ from }) => {
     if (chatParts?.username !== from) return;
@@ -3585,4 +3586,125 @@ async function shrinkImage(file, purpose) {
     if (!blob || blob.size >= file.size) return file;
     return new File([blob], file.name.replace(/\.[^.]+$/, '.jpg'), { type: 'image/jpeg' });
   } catch { return file; }
+}
+
+// ------------------------------------------------------------ voice calls ---
+
+let call = null;
+const callSignal = (to, kind, data = null) => post(`/api/call/${to}`, { kind, data }).catch(() => {});
+
+function showCall(status, buttons) {
+  const layer = document.getElementById('call-layer');
+  const label = h('p', { class: 'status' }, status);
+  call.label = label;
+  layer.replaceChildren(h('div', { class: 'call' },
+    h('div', { class: 'stage audio-only' }, h('div', { class: 'call-orb' }, (call.name || '?')[0].toUpperCase())),
+    h('h2', {}, call.name), label, h('div', { class: 'row' }, buttons)));
+  layer.hidden = false;
+}
+
+function endCall(notify = true, message = '') {
+  if (!call) return;
+  const { who } = call;
+  clearTimeout(call.timeout); clearInterval(call.timer);
+  call.pc?.close();
+  call.stream?.getTracks().forEach((t) => t.stop());
+  call.audio?.remove();
+  call = null;
+  const layer = document.getElementById('call-layer');
+  layer.replaceChildren(); layer.hidden = true;
+  if (notify) callSignal(who, 'end');
+  if (message) toast(message);
+}
+
+function callButtons() {
+  const mute = btn('Mute', () => {
+    const track = call.stream?.getAudioTracks()[0];
+    if (!track) return;
+    track.enabled = !track.enabled;
+    mute.textContent = track.enabled ? 'Mute' : 'Unmute';
+  });
+  return [mute, btn('End call', () => endCall(true), 'danger')];
+}
+
+function makePeer() {
+  const pc = new RTCPeerConnection({ iceServers: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }] });
+  call.pc = pc;
+  call.stream.getTracks().forEach((t) => pc.addTrack(t, call.stream));
+  call.audio = h('audio', { autoplay: true });
+  document.body.append(call.audio);
+  pc.ontrack = (e) => { call.audio.srcObject = e.streams[0]; call.audio.play().catch(() => {}); };
+  pc.onicecandidate = (e) => { if (e.candidate) callSignal(call.who, 'ice', e.candidate.toJSON()); };
+  pc.onconnectionstatechange = () => {
+    if (!call || call.pc !== pc) return;
+    if (pc.connectionState === 'connected') {
+      clearTimeout(call.timeout);
+      const started = Date.now();
+      clearInterval(call.timer);
+      call.timer = setInterval(() => {
+        if (!call) return;
+        const s = Math.floor((Date.now() - started) / 1000);
+        call.label.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+      }, 500);
+    }
+    if (['failed', 'closed'].includes(pc.connectionState)) endCall(false, 'Call ended');
+  };
+  return pc;
+}
+
+async function flushIce() {
+  for (const c of call.pendingIce.splice(0)) await call.pc.addIceCandidate(c).catch(() => {});
+}
+
+async function startCall(username, name) {
+  if (call) return toast('You are already in a call.');
+  const stream = await openMicrophone();
+  call = { who: username, name, stream, pc: null, pendingIce: [], state: 'calling' };
+  showCall('Calling…', [btn('Cancel', () => endCall(true), 'danger')]);
+  call.timeout = setTimeout(() => endCall(true, 'No answer'), 45000);
+  const { online } = await post(`/api/call/${username}`, { kind: 'invite' });
+  if (call && !online && call.label) call.label.textContent = 'Calling… they may be offline';
+}
+
+async function handleCallSignal({ from, name, kind, data }) {
+  if (kind === 'invite') {
+    if (call) return callSignal(from, 'decline');
+    call = { who: from, name: name || friendOf(from)?.name || from, stream: null, pc: null, pendingIce: [], state: 'ringing' };
+    showCall('Incoming voice call', [
+      btn('Decline', () => { callSignal(from, 'decline'); endCall(false); }, 'danger'),
+      btn('Accept', async () => {
+        call.stream = await openMicrophone();
+        call.state = 'connecting';
+        showCall('Connecting…', callButtons());
+        await callSignal(from, 'accept');
+      }, 'primary'),
+    ]);
+    call.timeout = setTimeout(() => endCall(false, 'Missed call'), 45000);
+    return;
+  }
+  if (!call || call.who !== from) return;
+  if (kind === 'decline') return endCall(false, 'Call declined');
+  if (kind === 'end') return endCall(false, 'Call ended');
+  if (kind === 'accept' && call.state === 'calling') {
+    call.state = 'connecting';
+    showCall('Connecting…', callButtons());
+    const pc = makePeer();
+    await pc.setLocalDescription(await pc.createOffer());
+    return callSignal(from, 'offer', pc.localDescription.toJSON());
+  }
+  if (kind === 'offer' && call.state === 'connecting') {
+    const pc = makePeer();
+    await pc.setRemoteDescription(data);
+    await flushIce();
+    await pc.setLocalDescription(await pc.createAnswer());
+    return callSignal(from, 'answer', pc.localDescription.toJSON());
+  }
+  if (kind === 'answer' && call.pc) {
+    await call.pc.setRemoteDescription(data);
+    return flushIce();
+  }
+  if (kind === 'ice' && data) {
+    if (call.pc?.remoteDescription) await call.pc.addIceCandidate(data).catch(() => {});
+    else call.pendingIce.push(data);
+  }
 }
