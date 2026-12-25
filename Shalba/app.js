@@ -303,7 +303,31 @@ function openPersonMenu(person) {
 
 function mediaElement(url, type, { zoom = true } = {}) {
   if (type.startsWith('video/')) return h('video', { src: url, controls: true, playsInline: true, preload: 'metadata' });
-  if (type.startsWith('audio/')) return h('audio', { src: url, controls: true, preload: 'metadata' });
+if (type.startsWith('audio/')) {
+  const audio = h('audio', { src: url, preload: 'metadata' });
+  const btn = h('button', { class: 'voice-play', type: 'button', 'aria-label': 'Play voice message' }, icon('play', 20));
+  const bars = h('div', { class: 'voice-bars' },
+    Array.from({ length: 28 }, (_, i) => {
+      const n = url.charCodeAt(i % url.length) + i * 7;
+      return h('span', { style: `height:${6 + (n % 18)}px` });
+    }));
+  const time = h('span', { class: 'voice-time' }, '0:00');
+  const fmt = s => isFinite(s) ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}` : '0:00';
+  const paint = () => {
+    const r = audio.duration ? audio.currentTime / audio.duration : 0;
+    [...bars.children].forEach((b, i) => b.classList.toggle('played', i / 28 <= r));
+    time.textContent = fmt(audio.currentTime || audio.duration || 0);
+  };
+  audio.onloadedmetadata = paint;
+  audio.ontimeupdate = paint;
+  audio.onended = () => { btn.replaceChildren(icon('play', 20)); audio.currentTime = 0; paint(); };
+  btn.onclick = () => {
+    document.querySelectorAll('.msg-audio audio').forEach(a => { if (a !== audio) a.pause(); });
+    if (audio.paused) { audio.play(); btn.replaceChildren(icon('pause', 20)); }
+    else { audio.pause(); btn.replaceChildren(icon('play', 20)); }
+  };
+  return h('div', { class: 'msg-audio' }, btn, bars, time, audio);
+}
   if (!type.startsWith('image/')) return h('a', { class: 'doc-link', href: url, download: '' }, icon('doc'), 'Download document');
   return h('img', {
     src: url, alt: 'Shared picture', class: zoom ? 'zoom' : '',
@@ -751,6 +775,8 @@ const ICONS = {
   background: 'M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM4 16l5-5 4 4 2-2 5 5M15 8.500h.01',
   plus: 'M12 5v14M5 12h14',
   mic: 'M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 14 0M12 18v3',
+  play: 'M8 5v14l11-7z',
+pause: 'M6 5h4v14H6zM14 5h4v14h-4z',
   stop: 'M7 7h10v10H7z',
   send: 'M4 4l17 8-17 8 3-8zM7 12h14',
 };
