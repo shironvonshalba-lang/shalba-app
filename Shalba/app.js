@@ -3470,7 +3470,7 @@ function waPreview(file, sendLabel = 'Send') {
     const strokes = [], texts = [];
     const finish = (result) => { URL.revokeObjectURL(url); layer.replaceChildren(); layer.hidden = true; resolve(result); };
 
-    const bar = h('div', { class: 'row', style: 'flex-wrap:wrap;justify-content:center;gap:.4rem;min-height:2.6rem' });
+    const bar = h('div', { class: 'wa-bar' });
     const tool = (label, action) => btn(label, () => { action(); drawBar(); }, 'quiet');
     const colors = ['#ffffff', '#000000', '#ff3b30', '#ff9500', '#ffcc00', '#34c759', '#0a84ff', '#bf5af2'];
     const dots = () => colors.map((c) => h('button', {
@@ -3481,7 +3481,7 @@ function waPreview(file, sendLabel = 'Send') {
 
     let media, redraw = () => {}, exportFile = async () => file;
     if (file.type.startsWith('video/')) {
-      media = h('video', { src: url, controls: true, playsInline: true, style: 'max-width:100%;max-height:58vh;border-radius:8px' });
+    media = h('video', { src: url, controls: true, playsInline: true, class: 'wa-media' });
       const start = h('input', { type: 'range', min: 0, step: 0.1, value: 0, style: 'flex:1' });
       const end = h('input', { type: 'range', min: 0, step: 0.1, value: 0, style: 'flex:1' });
       const label = h('span', {}, '');
@@ -3497,7 +3497,7 @@ function waPreview(file, sendLabel = 'Send') {
       };
     } else {
       const img = new Image();
-      const canvas = h('canvas', { style: 'max-width:100%;max-height:58vh;border-radius:8px;touch-action:none' });
+      const canvas = h('canvas', { class: 'wa-media', style: 'touch-action:none' });
       media = canvas;
       function render(target, maxDim) {
         const side = rotation % 180 !== 0;
@@ -3567,9 +3567,8 @@ function waPreview(file, sendLabel = 'Send') {
       else bar.replaceChildren();
     }
 
-    const top = h('div', { class: 'row', style: 'justify-content:space-between;width:100%' },
-      btn('←', () => finish(null), 'quiet'),
-      file.type.startsWith('image/') ? h('div', { class: 'row' },
+   const top = h('div', { class: 'wa-top' },
+    file.type.startsWith('image/') ? h('div', { class: 'wa-tools' },
         tool('⛶', () => { mode = mode === 'crop' ? '' : 'crop'; }),
         tool('✨', () => { mode = mode === 'filter' ? '' : 'filter'; }),
         tool('T', () => {
@@ -3579,10 +3578,10 @@ function waPreview(file, sendLabel = 'Send') {
         }),
         tool('✏️', () => { mode = mode === 'draw' ? '' : 'draw'; }),
         tool('↩️', () => { if (strokes.length) strokes.pop(); else texts.pop(); redraw(); })) : null);
-    const bottom = h('div', { class: 'row', style: 'width:100%' }, caption,
+    const bottom = h('div', { class: 'wa-bottom' }, caption,
       btn('➤', async () => finish({ file: await exportFile(), caption: caption.value.trim() }), 'primary'));
     bottom.lastChild.title = sendLabel;
-    layer.replaceChildren(h('div', { class: 'modal', style: 'background:#000;color:#fff;width:min(560px,100%)' }, top, media, bar, bottom));
+      layer.replaceChildren(h('div', { class: 'wa-editor' }, top, media, bar, bottom));
     layer.hidden = false;
     drawBar();
   });
