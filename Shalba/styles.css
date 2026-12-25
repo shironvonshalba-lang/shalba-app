@@ -1144,3 +1144,5 @@ fieldset.privacy-choice { border: 1px solid var(--line); border-radius: 18px; pa
 .voice-bars span{width:3px;border-radius:2px;background:currentColor;opacity:.35}
 .voice-bars span.played{background:var(--accent,#00a884);opacity:1}
 .voice-time{font-size:12px;opacity:.75;min-width:32px;text-align:right}
+.voice-play{padding:0}
+.voice-play svg{fill:currentColor;stroke:none;display:block;margin-left:2px}
