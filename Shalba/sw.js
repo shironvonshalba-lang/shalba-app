@@ -70,6 +70,7 @@ self.addEventListener('push', (event) => {
     actions: [{ action: 'reply', title: 'Reply' }, { action: 'open', title: 'Open' }],
     data: { url: message.url || '/', important: Boolean(message.important) },
   };
+  if (message.buzz) Object.assign(options, { vibrate: [400, 150, 400], renotify: true });
   event.waitUntil(self.registration.showNotification(message.title || 'Shalba', options));
 });
 

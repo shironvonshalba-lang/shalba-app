@@ -199,15 +199,16 @@ async function exerciseApp(appRoot, t) {
   });
   assert.equal(aliceEvents.status, 200);
   assert.equal(bobEvents.status, 200);
-  const aliceJoined = await request(alice, '/api/group-call', { action: 'join', groupId, client: aliceClient });
-  assert.deepEqual(aliceJoined.participants, []);
-  const bobJoined = await request(bob, '/api/group-call', { action: 'join', groupId, client: bobClient });
-  assert.deepEqual(bobJoined.participants, ['alice']);
-  await request(bob, '/api/group-call', {
-    action: 'signal', groupId, client: bobClient, to: 'alice', data: { candidate: { candidate: 'test' } },
-  });
-  await request(alice, '/api/group-call', { action: 'leave', groupId, client: aliceClient });
-  await request(bob, '/api/group-call', { action: 'leave', groupId, client: bobClient });
+  const callUrl = `/api/groupcall/${groupId}`;
+  const aliceJoined = await request(alice, callUrl, { kind: 'join' });
+  assert.deepEqual(aliceJoined.peers, []);
+  const bobJoined = await request(bob, callUrl, { kind: 'join' });
+  assert.deepEqual(bobJoined.peers, ['alice']);
+  await request(bob, callUrl, { kind: 'signal', to: 'alice', data: { ice: { candidate: 'test' } } });
+  const outsider = await api(port, callUrl, { cookie: charlie, method: 'POST', body: { kind: 'join' } });
+  assert.notEqual(outsider.response.status, 200);
+  await request(alice, callUrl, { kind: 'leave' });
+  await request(bob, callUrl, { kind: 'leave' });
   await aliceEvents.body.cancel();
   await bobEvents.body.cancel();
 
