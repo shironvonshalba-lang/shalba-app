@@ -341,16 +341,11 @@ function pickFile(accept, getParams, sent) {
   input.onchange = attempt(async () => {
     let file = input.files[0];
     if (!file) return;
-        if (file.type.startsWith('video/')) {
-      file = await trimVideo(file);
-      if (!file) return;
-    }
-        if (file.type.startsWith('image/')) {
-      file = await editImage(file);
-      if (!file) return;
-    }
-    const params = getParams(file);
+       const picked = await waPreview(file);
+    if (!picked) return;
+    file = picked.file;    const params = getParams(file);
     if (!params) return;
+        if (picked.caption) params.caption = picked.caption;
     params.name = params.name || file.name;
     toast('Uploading…');
     await api(`/api/upload?${new URLSearchParams(params)}`, { method: 'POST', file });
@@ -1318,12 +1313,12 @@ function openShareMenu(who, disappearAfterControl) {
     input.onchange = attempt(async () => {
       let file = input.files[0];
       if (!file) return;
-          if (file.type.startsWith('image/')) {
-      file = await editImage(file);
-      if (!file) return;
-    }
+           const picked = await waPreview(file);
+      if (!picked) return;
+      file = picked.file;
+      const caption = picked.caption;
       toast('Sending…');
-      await api(`/api/upload?${new URLSearchParams({ purpose: 'message', to: who, name: file.name, viewOnce: once.checked ? '1' : '0', disappearAfter: String(timer()), ...replyFields() })}`, { method: 'POST', file });
+           await api(`/api/upload?${new URLSearchParams({ purpose: 'message', to: who, name: file.name, caption, viewOnce: once.checked ? '1' : '0', disappearAfter: String(timer()), ...replyFields() })}`, { method: 'POST', file });
       setReply(null);
       toast('Sent');
     });
@@ -2420,13 +2415,16 @@ function addMoment() {
     if (voice.recording()) throw new Error('Stop the recording first.');
     let main = file.files[0] || voice.blob();
     // With no photo, video or voice, the words themselves become the moment.
-    const caption = main ? words.value.trim() : '';
+    let caption = main ? words.value.trim() : '';
     if (!main && words.value.trim()) main = await textPicture(words.value.trim());
     if (!main) throw new Error('Add a photo, video, voice or some words first.');
-        if (main && file.files[0] === main && main.type.startsWith('image/')) {
-      main = await editImage(main);
-      if (!main) return;
+           if (main && file.files[0] === main && /^(image|video)\//.test(main.type)) {
+      const picked = await waPreview(main, 'Share');
+      if (!picked) return;
+      main = picked.file;
+      if (picked.caption) caption = picked.caption;
     }
+     
     share.disabled = true;
     try {
       const { id } = await api(`/api/upload?${new URLSearchParams({
@@ -3707,4 +3705,165 @@ async function handleCallSignal({ from, name, kind, data }) {
     if (call.pc?.remoteDescription) await call.pc.addIceCandidate(data).catch(() => {});
     else call.pendingIce.push(data);
   }
+}
+// WhatsApp-style preview: edit and caption on one page, then send.
+function waPreview(file, sendLabel = 'Send') {
+  if (!/^(image|video)\//.test(file.type) || file.type === 'image/gif') {
+    return Promise.resolve({ file, caption: '' });
+  }
+  return new Promise((resolve) => {
+    const layer = document.getElementById('modal-layer');
+    const url = URL.createObjectURL(file);
+    const caption = h('input', { placeholder: 'Add a caption…', maxLength: 200, style: 'flex:1' });
+    let mode = '', color = '#ffffff', rotation = 0, flipped = false, aspect = null, filter = 'none';
+    const strokes = [], texts = [];
+    const finish = (result) => { URL.revokeObjectURL(url); layer.replaceChildren(); layer.hidden = true; resolve(result); };
+
+    const bar = h('div', { class: 'row', style: 'flex-wrap:wrap;justify-content:center;gap:.4rem;min-height:2.6rem' });
+    const tool = (label, action) => btn(label, () => { action(); drawBar(); }, 'quiet');
+    const colors = ['#ffffff', '#000000', '#ff3b30', '#ff9500', '#ffcc00', '#34c759', '#0a84ff', '#bf5af2'];
+    const dots = () => colors.map((c) => h('button', {
+      type: 'button', 'aria-label': c,
+      style: `width:30px;height:30px;border-radius:50%;background:${c};border:2px solid ${color === c ? '#7ca9d2' : 'transparent'}`,
+      onclick: () => { color = c; drawBar(); },
+    }));
+
+    let media, redraw = () => {}, exportFile = async () => file;
+    if (file.type.startsWith('video/')) {
+      media = h('video', { src: url, controls: true, playsInline: true, style: 'max-width:100%;max-height:58vh;border-radius:8px' });
+      const start = h('input', { type: 'range', min: 0, step: 0.1, value: 0, style: 'flex:1' });
+      const end = h('input', { type: 'range', min: 0, step: 0.1, value: 0, style: 'flex:1' });
+      const label = h('span', {}, '');
+      const sync = () => { label.textContent = `${Number(start.value).toFixed(1)}s – ${Number(end.value).toFixed(1)}s`; };
+      media.onloadedmetadata = () => { start.max = end.max = media.duration; end.value = media.duration; sync(); };
+      start.oninput = () => { if (+start.value > +end.value - 0.5) start.value = +end.value - 0.5; media.currentTime = +start.value; sync(); };
+      end.oninput = () => { if (+end.value < +start.value + 0.5) end.value = +start.value + 0.5; sync(); };
+      drawBar = () => bar.replaceChildren(h('span', {}, '✂️'), start, end, label);
+      exportFile = async () => {
+        if (+start.value <= 0.05 && +end.value >= media.duration - 0.05) return file;
+        toast('Trimming video…');
+        return trimRange(file, +start.value, +end.value);
+      };
+    } else {
+      const img = new Image();
+      const canvas = h('canvas', { style: 'max-width:100%;max-height:58vh;border-radius:8px;touch-action:none' });
+      media = canvas;
+      function render(target, maxDim) {
+        const side = rotation % 180 !== 0;
+        const fullW = side ? img.naturalHeight : img.naturalWidth;
+        const fullH = side ? img.naturalWidth : img.naturalHeight;
+        let cropW = fullW, cropH = fullH;
+        if (aspect) { if (fullW / fullH > aspect) cropW = Math.round(fullH * aspect); else cropH = Math.round(fullW / aspect); }
+        const scale = Math.min(1, maxDim / Math.max(cropW, cropH));
+        target.width = Math.max(1, Math.round(cropW * scale));
+        target.height = Math.max(1, Math.round(cropH * scale));
+        const tmp = document.createElement('canvas'); tmp.width = fullW; tmp.height = fullH;
+        const t = tmp.getContext('2d');
+        t.translate(fullW / 2, fullH / 2); t.rotate(rotation * Math.PI / 180);
+        if (flipped) t.scale(-1, 1);
+        t.drawImage(img, -img.naturalWidth / 2, -img.naturalHeight / 2);
+        const ctx = target.getContext('2d');
+        ctx.filter = filter;
+        ctx.drawImage(tmp, (fullW - cropW) / 2, (fullH - cropH) / 2, cropW, cropH, 0, 0, target.width, target.height);
+        ctx.filter = 'none'; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+        for (const s of strokes) {
+          ctx.strokeStyle = s.color; ctx.lineWidth = Math.max(2, target.width * 0.008);
+          ctx.beginPath();
+          s.points.forEach(([x, y], i) => i ? ctx.lineTo(x * target.width, y * target.height) : ctx.moveTo(x * target.width, y * target.height));
+          ctx.stroke();
+        }
+        ctx.textAlign = 'center'; ctx.font = `700 ${Math.round(target.width * 0.07)}px system-ui`;
+        for (const item of texts) {
+          ctx.lineWidth = Math.max(2, target.width * 0.008); ctx.strokeStyle = 'rgba(0,0,0,.55)';
+          ctx.strokeText(item.text, item.x * target.width, item.y * target.height);
+          ctx.fillStyle = item.color; ctx.fillText(item.text, item.x * target.width, item.y * target.height);
+        }
+      }
+      redraw = () => render(canvas, 900);
+      let drawing = null;
+      const point = (e) => { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]; };
+      canvas.addEventListener('pointerdown', (e) => {
+        if (mode === 'draw') { canvas.setPointerCapture(e.pointerId); drawing = { color, points: [point(e)] }; strokes.push(drawing); }
+        if (mode === 'text' && texts.length) { const [x, y] = point(e); Object.assign(texts[texts.length - 1], { x, y }); redraw(); }
+      });
+      canvas.addEventListener('pointermove', (e) => { if (drawing) { drawing.points.push(point(e)); redraw(); } });
+      canvas.addEventListener('pointerup', () => { drawing = null; });
+      img.onload = redraw;
+      img.src = url;
+      exportFile = () => new Promise((done) => {
+        if (!strokes.length && !texts.length && !rotation && !flipped && !aspect && filter === 'none') return done(file);
+        const out = document.createElement('canvas'); render(out, 2048);
+        const type = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
+        out.toBlob((blob) => done(blob
+          ? new File([blob], file.name.replace(/\.[^.]+$/, '') + (type === 'image/png' ? '.png' : '.jpg'), { type })
+          : file), type, 0.92);
+      });
+    }
+
+    function drawBar() {
+      if (file.type.startsWith('video/')) return; // trim bar stays
+      if (mode === 'crop') {
+        bar.replaceChildren(
+          tool('⟳', () => { rotation = (rotation + 90) % 360; redraw(); }),
+          tool('⇋', () => { flipped = !flipped; redraw(); }),
+          ...[['Original', null], ['1:1', 1], ['4:5', 4 / 5], ['9:16', 9 / 16], ['16:9', 16 / 9]]
+            .map(([label, value]) => tool(label, () => { aspect = value; redraw(); })));
+      } else if (mode === 'filter') {
+        bar.replaceChildren(...[['Normal', 'none'], ['Vivid', 'saturate(160%) contrast(110%)'],
+          ['Mono', 'grayscale(100%)'], ['Warm', 'sepia(45%) saturate(130%)'], ['Cool', 'hue-rotate(15deg) saturate(120%)'],
+          ['Bright', 'brightness(118%)']].map(([label, value]) => tool(label, () => { filter = value; redraw(); })));
+      } else if (mode === 'draw' || mode === 'text') bar.replaceChildren(...dots());
+      else bar.replaceChildren();
+    }
+
+    const top = h('div', { class: 'row', style: 'justify-content:space-between;width:100%' },
+      btn('←', () => finish(null), 'quiet'),
+      file.type.startsWith('image/') ? h('div', { class: 'row' },
+        tool('⛶', () => { mode = mode === 'crop' ? '' : 'crop'; }),
+        tool('✨', () => { mode = mode === 'filter' ? '' : 'filter'; }),
+        tool('T', () => {
+          mode = 'text';
+          const text = prompt('Type your text, then tap the photo where it should go');
+          if (text?.trim()) { texts.push({ text: text.trim().slice(0, 60), color, x: 0.5, y: 0.5 }); redraw(); }
+        }),
+        tool('✏️', () => { mode = mode === 'draw' ? '' : 'draw'; }),
+        tool('↩️', () => { if (strokes.length) strokes.pop(); else texts.pop(); redraw(); })) : null);
+    const bottom = h('div', { class: 'row', style: 'width:100%' }, caption,
+      btn('➤', async () => finish({ file: await exportFile(), caption: caption.value.trim() }), 'primary'));
+    bottom.lastChild.title = sendLabel;
+    layer.replaceChildren(h('div', { class: 'modal', style: 'background:#000;color:#fff;width:min(560px,100%)' }, top, media, bar, bottom));
+    layer.hidden = false;
+    drawBar();
+  });
+}
+
+async function trimRange(file, s, e) {
+  const url = URL.createObjectURL(file);
+  const video = document.createElement('video');
+  video.src = url; video.playsInline = true; video.muted = false;
+  try {
+    await new Promise((r, rej) => { video.onloadedmetadata = r; video.onerror = rej; });
+    video.currentTime = s;
+    await new Promise((r) => video.addEventListener('seeked', r, { once: true }));
+    const stream = video.captureStream();
+    const mime = ['video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm']
+      .find((m) => MediaRecorder.isTypeSupported(m));
+    const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+    const chunks = [];
+    recorder.ondataavailable = (ev) => ev.data.size && chunks.push(ev.data);
+    const stopped = new Promise((r) => recorder.onstop = r);
+    recorder.start(250);
+    await video.play();
+    await new Promise((r) => {
+      const check = () => { if (video.currentTime >= e || video.ended) r(); else requestAnimationFrame(check); };
+      check();
+    });
+    video.pause(); recorder.stop(); await stopped;
+    const type = recorder.mimeType || 'video/webm';
+    const ext = type.includes('mp4') ? 'mp4' : 'webm';
+    return new File(chunks, file.name.replace(/\.[^.]+$/, '') + `-trimmed.${ext}`, { type });
+  } catch {
+    toast('Trimming failed on this browser, sending the full video.');
+    return file;
+  } finally { URL.revokeObjectURL(url); }
 }
