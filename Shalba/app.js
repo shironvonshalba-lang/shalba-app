@@ -2024,11 +2024,15 @@ function showRecBar(chatId) {
   recSecs = 0;
   recBar = document.createElement('div');
   recBar.className = 'rec-bar';
-  const trash = document.createElement('button'); trash.append(icon('trash'));
+   const trash = document.createElement('button'); trash.append(icon('trash'));
   const time = document.createElement('span'); time.className = 'rec-time'; time.textContent = '0:00';
+  const wave = document.createElement('div'); wave.className = 'rec-wave';
+  for (let i = 0; i < 28; i++) { const b = document.createElement('i'); b.style.height = (6 + Math.random() * 18) + 'px'; b.style.animationDelay = (i * 0.05) + 's'; wave.append(b); }
   const mid = document.createElement('button'); mid.append(icon('pause'));
   const send = document.createElement('button'); send.className = 'rec-send'; send.append(icon('send'));
-  recBar.append(trash, time, mid, send);
+  const badge = document.createElement('span'); badge.className = 'once-badge'; badge.textContent = '1'; badge.hidden = true; send.append(badge);
+  window.recOnce = false;
+  recBar.append(trash, time, wave, mid, send);
   document.body.append(recBar);
 
   recTimer = setInterval(() => {
@@ -2036,8 +2040,10 @@ function showRecBar(chatId) {
   }, 1000);
 
   trash.onclick = () => { stopPreview(); stopRecording(false); };
-  send.onclick = () => { stopPreview(); stopRecording(true); };
-
+  let pressTimer = null, longPressed = false;
+  send.onpointerdown = () => { longPressed = false; pressTimer = setTimeout(() => { longPressed = true; window.recOnce = !window.recOnce; badge.hidden = !window.recOnce; }, 500); };
+  send.onpointerup = send.onpointerleave = () => clearTimeout(pressTimer);
+  send.onclick = () => { if (longPressed) return; stopPreview(); stopRecording(true); };
   mid.onclick = () => {
     if (!recorder) return;
     if (recorder.media.state === 'recording') {
