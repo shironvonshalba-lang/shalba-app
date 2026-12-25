@@ -1199,3 +1199,53 @@ er-radius:999px}
   place-items: center;
   font-weight: 700;
 }
+
+/* WhatsApp-style full-screen editor */
+.wa-editor {
+  position: fixed; inset: 0; z-index: 60;
+  background: #000; color: #fff;
+  display: flex; flex-direction: column;
+}
+.wa-top {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: max(.6rem, env(safe-area-inset-top)) .8rem .4rem;
+}
+.wa-top .tools { display: flex; gap: .2rem; }
+.wa-top button, .wa-side button {
+  width: 44px; height: 44px; border: 0; border-radius: 50%;
+  background: rgba(255,255,255,.14); color: #fff; font-size: 1.15rem;
+}
+.wa-top button.on { background: #fff; color: #000; }
+.wa-stage {
+  flex: 1; min-height: 0; position: relative;
+  display: grid; place-items: center; overflow: hidden;
+}
+.wa-stage canvas, .wa-stage video {
+  max-width: 100%; max-height: 100%; touch-action: none;
+}
+.wa-side {
+  position: absolute; right: .7rem; top: 50%; transform: translateY(-50%);
+  display: flex; flex-direction: column; gap: .45rem; align-items: center;
+}
+.wa-side .dot { width: 30px; height: 30px; border: 2px solid transparent; }
+.wa-side .dot.on { border-color: #fff; transform: scale(1.15); }
+.wa-bar {
+  display: flex; gap: .4rem; justify-content: center; flex-wrap: wrap;
+  padding: .35rem .8rem; min-height: 2.4rem;
+}
+.wa-bar button {
+  border: 0; border-radius: 999px; padding: .4rem .8rem;
+  background: rgba(255,255,255,.14); color: #fff;
+}
+.wa-bar button.on { background: #fff; color: #000; }
+.wa-bottom {
+  display: flex; align-items: center; gap: .5rem;
+  padding: .5rem .8rem max(.7rem, env(safe-area-inset-bottom));
+}
+.wa-bottom input {
+  flex: 1; min-width: 0; border: 0; border-radius: 999px;
+  padding: .8rem 1rem; background: rgba(255,255,255,.14); color: #fff;
+}
+.wa-bottom input::placeholder { color: rgba(255,255,255,.65); }
+.wa-trim { display: flex; align-items: center; gap: .5rem; padding: .4rem .8rem; }
+.wa-trim input[type="range"] { flex: 1; accent-color: #2b8fe0; }
