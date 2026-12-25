@@ -2100,8 +2100,7 @@ const media = newRecorder(stream);  const chunks = [];
     const ext = blob.type.includes('mp4') ? 'm4a' : blob.type.includes('ogg') ? 'ogg' : 'webm';
     const file = new File([blob], `voice-${Date.now()}.${ext}`, { type: blob.type });
     try {
-      const uploaded = await uploadMedia(file, () => {});
-      await sendMessage(chatId, { type: 'voice', media: uploaded, body: '' });
+     await api(`/api/upload?${new URLSearchParams({ purpose: 'message', to: chatId, name: file.name, viewOnce: '0', disappearAfter: '0', ...replyFields() })}`, { method: 'POST', file });
     } catch (err) { toast(err.message); }
   };
   recorder = { media, chunks, chatId, get send() { return media._send; }, set send(v) { media._send = v; } };
