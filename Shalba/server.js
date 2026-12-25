@@ -1890,7 +1890,18 @@ async function handleApi(req, res, url) {
     emit(friend.username, 'typing', { from: me.username });
     return sendJson(res, 200, {});
   }
-
+  if (method === 'POST' && first === 'call' && second) {
+    const friend = requireFriend(me, second);
+    const kinds = ['invite', 'accept', 'decline', 'offer', 'answer', 'ice', 'end'];
+    if (!kinds.includes(body.kind)) fail(400, 'Unknown call signal.');
+    if (JSON.stringify(body.data || {}).length > 20000) fail(400, 'Call signal too large.');
+    if (body.kind === 'invite') rateLimit(`call:${me.username}`, 10, 60 * 1000);
+    emit(friend.username, 'call', { from: me.username, name: me.name, kind: body.kind, data: body.data || null });
+    if (body.kind === 'invite' && !isOnline(friend.username)) {
+      sendPush(friend.username, { title: me.name, body: 'Incoming voice call', url: `/#chat/${encodeURIComponent(me.username)}`, tag: `call-${me.username}` });
+    }
+    return sendJson(res, 200, { online: isOnline(friend.username) });
+  }
   if (method === 'POST' && first === 'message' && third === 'timer') {
     const m = myMessage(me, second);
     if (m.from !== me.username || m.deleted) fail(403, 'You can only set a timer on your own messages.');
