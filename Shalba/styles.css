@@ -1164,6 +1164,13 @@ fieldset.privacy-choice { border: 1px solid var(--line); border-radius: 18px; pa
 .once-badge[hidden]{display:none}
 .rec-bar{box-sizing:border-box}
 .rec-wave{min-width:0}
-.rec-wave{flex:none;width:min(40vw,220px)}
-.rec-bar .rec-send{width:56px;height:42px;border-radius:999px}
+er-radius:999px}
 .rec-bar .rec-send svg{margin-left:-2px}
+.wa-sheet{display:flex;flex-direction:column;gap:.6rem;margin:.5rem 0 1rem}
+.wa-row{display:flex;align-items:center;gap:.9rem;width:100%;padding:.55rem 1.1rem .55rem .55rem;border-radius:999px;font-size:1rem;text-align:left}
+.wa-row>span{width:44px;height:44px;flex:none;display:grid;place-items:center;border-radius:50%;background:var(--blue);color:var(--navy)}
+.wa-row:nth-child(2)>span{background:var(--silver)}
+.wa-row:nth-child(3)>span{background:var(--grey)}
+.wa-row:nth-child(4)>span{background:var(--blue)}
+.wa-row:nth-child(5)>span{background:var(--silver)}
+.wa-row:nth-child(6)>span{background:var(--grey)}
