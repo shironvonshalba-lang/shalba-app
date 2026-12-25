@@ -345,6 +345,10 @@ function pickFile(accept, getParams, sent) {
       file = await trimVideo(file);
       if (!file) return;
     }
+        if (file.type.startsWith('image/')) {
+      file = await editImage(file);
+      if (!file) return;
+    }
     const params = getParams(file);
     if (!params) return;
     params.name = params.name || file.name;
@@ -496,6 +500,112 @@ function trimVideo(file) {
       btn('Use full video', () => finish(file)),
       btn('Cancel', () => finish(null)),
     );
+  });
+}
+
+// Crop (centre), rotate, flip and filter a photo before it goes anywhere.
+// Resolves the edited File, the original, or null if cancelled.
+function editImage(file) {
+  if (!file || file.type === 'image/gif' || file.type === 'image/svg+xml') {
+    return Promise.resolve(file);
+  }
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    let done = false;
+    let rotation = 0; // 0, 90, 180, 270
+    let flipped = false;
+    let aspect = null; // null = original, else width / height
+    const filter = { brightness: 100, contrast: 100, saturate: 100 };
+
+    const canvas = h('canvas', { style: 'width:100%;border-radius:12px;background:#000' });
+    const finish = (result) => {
+      if (done) return;
+      done = true;
+      clearInterval(watch);
+      URL.revokeObjectURL(url);
+      closeModal();
+      resolve(result);
+    };
+    const watch = setInterval(() => {
+      const layer = document.getElementById('modal');
+      if (layer && !layer.children.length) finish(null);
+    }, 300);
+
+    function render(target, maxDim) {
+      const sideways = rotation % 180 !== 0;
+      const fullW = sideways ? img.naturalHeight : img.naturalWidth;
+      const fullH = sideways ? img.naturalWidth : img.naturalHeight;
+      let cropW = fullW;
+      let cropH = fullH;
+      if (aspect) {
+        if (fullW / fullH > aspect) cropW = Math.round(fullH * aspect);
+        else cropH = Math.round(fullW / aspect);
+      }
+      const scale = Math.min(1, maxDim / Math.max(cropW, cropH));
+      target.width = Math.max(1, Math.round(cropW * scale));
+      target.height = Math.max(1, Math.round(cropH * scale));
+
+      const tmp = document.createElement('canvas');
+      tmp.width = fullW;
+      tmp.height = fullH;
+      const tctx = tmp.getContext('2d');
+      tctx.translate(fullW / 2, fullH / 2);
+      tctx.rotate(rotation * Math.PI / 180);
+      if (flipped) tctx.scale(-1, 1);
+      tctx.drawImage(img, -img.naturalWidth / 2, -img.naturalHeight / 2);
+
+      const ctx = target.getContext('2d');
+      ctx.filter = `brightness(${filter.brightness}%) contrast(${filter.contrast}%) saturate(${filter.saturate}%)`;
+      ctx.drawImage(tmp,
+        (fullW - cropW) / 2, (fullH - cropH) / 2, cropW, cropH,
+        0, 0, target.width, target.height);
+    }
+    const redraw = () => render(canvas, 900);
+
+    const slider = (label, key) => h('label', { class: 'muted', style: 'display:block;margin-top:8px' },
+      label,
+      h('input', {
+        type: 'range', min: 0, max: 200, value: 100, style: 'width:100%',
+        oninput: (e) => { filter[key] = Number(e.target.value); redraw(); },
+      }));
+
+    const cropBtn = (label, value) => btn(label, () => { aspect = value; redraw(); });
+
+    img.onload = () => {
+      redraw();
+      openModal(
+        h('h3', {}, 'Edit photo'),
+        canvas,
+        h('div', { class: 'row', style: 'flex-wrap:wrap;margin-top:10px' },
+          btn('Rotate', () => { rotation = (rotation + 90) % 360; redraw(); }),
+          btn('Flip', () => { flipped = !flipped; redraw(); }),
+          cropBtn('Original', null),
+          cropBtn('1:1', 1),
+          cropBtn('4:5', 4 / 5),
+          cropBtn('16:9', 16 / 9),
+        ),
+        slider('Brightness', 'brightness'),
+        slider('Contrast', 'contrast'),
+        slider('Saturation', 'saturate'),
+        h('div', { class: 'row', style: 'margin-top:12px' },
+          btn('Cancel', () => finish(null)),
+          btn('Use original', () => finish(file)),
+          btn('Done', () => {
+            const out = document.createElement('canvas');
+            render(out, 2048);
+            const type = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
+            out.toBlob((blob) => {
+              if (!blob) return finish(file);
+              const name = file.name.replace(/\.[^.]+$/, '') + (type === 'image/png' ? '.png' : '.jpg');
+              finish(new File([blob], name, { type }));
+            }, type, 0.92);
+          }, 'primary'),
+        ),
+      );
+    };
+    img.onerror = () => finish(file);
+    img.src = url;
   });
 }
 
@@ -1205,8 +1315,12 @@ function openShareMenu(who, disappearAfterControl) {
     closeModal();
     const input = h('input', { type: 'file', accept, ...(capture ? { capture } : {}) });
     input.onchange = attempt(async () => {
-      const file = input.files[0];
+      let file = input.files[0];
       if (!file) return;
+          if (file.type.startsWith('image/')) {
+      file = await editImage(file);
+      if (!file) return;
+    }
       toast('Sending…');
       await api(`/api/upload?${new URLSearchParams({ purpose: 'message', to: who, name: file.name, viewOnce: once.checked ? '1' : '0', disappearAfter: String(timer()), ...replyFields() })}`, { method: 'POST', file });
       setReply(null);
@@ -2297,6 +2411,10 @@ function addMoment() {
     const caption = main ? words.value.trim() : '';
     if (!main && words.value.trim()) main = await textPicture(words.value.trim());
     if (!main) throw new Error('Add a photo, video, voice or some words first.');
+        if (main && file.files[0] === main && main.type.startsWith('image/')) {
+      main = await editImage(main);
+      if (!main) return;
+    }
     share.disabled = true;
     try {
       const { id } = await api(`/api/upload?${new URLSearchParams({
