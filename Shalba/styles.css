@@ -1162,5 +1162,8 @@ fieldset.privacy-choice { border: 1px solid var(--line); border-radius: 18px; pa
 .rec-bar .rec-send{position:relative}
 .once-badge{position:absolute;right:-3px;bottom:-3px;width:16px;height:16px;border-radius:50%;background:#fff;color:#00a884;font-size:11px;font-weight:700;display:grid;place-items:center;border:2px solid #1f2c34}
 .once-badge[hidden]{display:none}
-.rec-bar .rec-send svg{transform:translateX(-2px)}
+.rec-bar{box-sizing:border-box}
+.rec-wave{min-width:0}
 .rec-wave{flex:none;width:min(40vw,220px)}
+.rec-bar .rec-send{width:56px;height:42px;border-radius:999px}
+.rec-bar .rec-send svg{margin-left:-2px}
