@@ -865,6 +865,7 @@ const ICONS = {
   doc: 'M6 3h8l4 4v14H6zM14 3v4h4M9 13h6M9 17h6',
   camera: 'M4 8h3l2-3h6l2 3h3v11H4zM12 10a3.500 3.500 0 1 0 0 7 3.500 3.500 0 0 0 0-7z',
   gallery: 'M4 4h16v16H4zM4 16l5-5 4 4 2-2 5 5M15 8.500h.01',
+    edit: 'M4 20h4L20 8l-4-4L4 16zM14 6l4 4',
   audio: 'M9 18V5l11-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM20 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z',
   pin: 'M12 21s-7-6-7-12a7 7 0 0 1 14 0c0 6-7 12-7 12zM12 7a2 2 0 1 0 0 4 2 2 0 0 0 0-4z',
   poll: 'M5 20V10M12 20V4M19 20v-7',
@@ -1328,7 +1329,7 @@ function openShareMenu(who, disappearAfterControl) {
     });
     input.click();
   };
-  const say = (text) => post(`/api/messages/${who}`, { text, disappearAfter: timer() });
+  const say = (text) => post(`/api/messages/${who}`, { text, viewOnce: once.checked, disappearAfter: timer() });
   const location_ = async () => {
     closeModal();
     const spot = await getPosition();
@@ -1338,17 +1339,20 @@ function openShareMenu(who, disappearAfterControl) {
   const contact = () => openModal(h('h2', {}, 'Share a contact'),
     state.friends.filter((f) => f.username !== who).map((f) => btn(f.name, async () => { closeModal(); await say(`👤 ${f.name}: ${inviteLink(f.username)}`); })),
     state.friends.length < 2 ? h('p', { class: 'muted' }, 'Add another friend first.') : null);
+  const row = (name, label, action) => h('button', { type: 'button', class: 'wa-row', onclick: attempt(action) }, h('span', {}, icon(name)), label);
   const tile = (name, label, action) => h('button', { type: 'button', class: 'attach-tile', onclick: attempt(action) }, h('span', {}, icon(name)), label);
   openModal(
+    h('div', { class: 'wa-sheet' },
+      row('gallery', 'Gallery', upload('image/*,video/*')),
+      row('camera', 'Camera', upload('image/*', 'environment')),
+      row('doc', 'Document', upload('.pdf,.txt,.csv,.zip,.docx,.xlsx,.pptx')),
+      row('edit', 'Edit images', upload('image/*')),
+      row('pin', 'Location', location_),
+      row('you', 'Username', contact)),
     h('div', { class: 'attach-grid' },
-      tile('doc', 'Document', upload('.pdf,.txt,.csv,.zip,.docx,.xlsx,.pptx')),
-      tile('camera', 'Camera', upload('image/*', 'environment')),
-      tile('gallery', 'Gallery', upload('image/*,video/*')),
       tile('audio', 'Audio', upload('audio/*')),
-      tile('pin', 'Location', location_),
-      tile('you', 'Contact', contact),
-      tile('buzz', 'Buzz', async () => { closeModal(); await post(`/api/messages/${who}`, { buzz: true, disappearAfter: timer() }); })),
-    h('label', { class: 'check' }, once, 'Photo or video: view once'));
+      tile('buzz', 'Buzz', async () => { closeModal(); await post(`/api/messages/${who}`, { buzz: true, viewOnce: once.checked, disappearAfter: timer() }); })),
+    h('label', { class: 'check' }, once, 'View once (applies to everything above)'));
 }
 
 // ---------------------------------------------------------------- composer ---
