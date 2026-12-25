@@ -1153,3 +1153,12 @@ fieldset.privacy-choice { border: 1px solid var(--line); border-radius: 18px; pa
 .rec-bar.paused .rec-time{color:#e9edef}
 .rec-bar .rec-send{background:#00a884;color:#fff}
 .rec-bar .rec-send svg{fill:currentColor;stroke:none}
+.rec-time{flex:none;min-width:36px}
+.rec-wave{flex:1;display:flex;align-items:center;gap:2px;height:32px;overflow:hidden}
+.rec-wave i{flex:1;background:#8696a0;border-radius:2px;animation:recPulse 0.9s ease-in-out infinite alternate}
+.rec-bar.paused .rec-wave i{animation-play-state:paused}
+@keyframes recPulse{from{transform:scaleY(0.35)}to{transform:scaleY(1)}}
+.rec-bar button{flex:none}
+.rec-bar .rec-send{position:relative}
+.once-badge{position:absolute;right:-3px;bottom:-3px;width:16px;height:16px;border-radius:50%;background:#fff;color:#00a884;font-size:11px;font-weight:700;display:grid;place-items:center;border:2px solid #1f2c34}
+.once-badge[hidden]{display:none}
