@@ -775,6 +775,7 @@ const ICONS = {
   background: 'M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM4 16l5-5 4 4 2-2 5 5M15 8.500h.01',
   plus: 'M12 5v14M5 12h14',
   mic: 'M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 14 0M12 18v3',
+  trash: 'M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3',
   play: 'M8 5v14l11-7z',
 pause: 'M6 5h4v14H6zM14 5h4v14h-4z',
   stop: 'M7 7h10v10H7z',
@@ -1880,7 +1881,7 @@ document.addEventListener('touchcancel', settleSwipe);
 // Cleans up the sound where the phone supports it; the others ignore these wishes.
 async function openMicrophone() {
   try {
-    return await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+        audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: false, sampleRate: { ideal: 48000 }, channelCount: 1 },
   } catch (error) {
     if (error.name === 'NotAllowedError') throw new Error('Allow the microphone in your browser settings to record.');
     return navigator.mediaDevices.getUserMedia({ audio: true });
@@ -1898,35 +1899,98 @@ function newRecorder(stream) {
   }
 }
 
-async function toggleRecording(to, button, disappearAfter) {
-  if (recorder) return stopRecording(true);
-  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
-    throw new Error('Voice notes need HTTPS (or localhost) and a modern browser.');
-  }
-  const audio = await openMicrophone();
-  if (!chatParts || chatParts.username !== to || recorder) return audio.getTracks().forEach((t) => t.stop());
+let recTimer = null, recSecs = 0, recBar = null, recAudio = null, recPlaying = false;
 
-  const media = newRecorder(audio);
-  const chunks = [];
-  const session = { media, send: false, disappearAfter };
-  media.ondataavailable = (e) => chunks.push(e.data);
-  media.onstop = attempt(async () => {
-    clearTimeout(session.limit);
-    audio.getTracks().forEach((t) => t.stop());
-    if (recorder === session) recorder = null;
-    button.replaceChildren(icon('mic'));
-    button.classList.remove('recording');
-    if (!session.send) return;
-    const blob = new Blob(chunks, { type: (media.mimeType || 'audio/webm').split(';')[0] });
-    await api(`/api/upload?${new URLSearchParams({ purpose: 'message', to, disappearAfter: String(session.disappearAfter || 0), ...replyFields() })}`, { method: 'POST', file: blob });
-    setReply(null);
-  });
-  session.limit = setTimeout(() => stopRecording(true), 3 * 60 * 1000);
-  recorder = session;
-  media.start();
-  button.replaceChildren(icon('stop'));
-  button.classList.add('recording');
-  toast('Recording… tap the square to send. Leaving the chat cancels it.');
+function fmtRec(s) { return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
+
+function showRecBar(chatId) {
+  hideRecBar();
+  recSecs = 0;
+  recBar = document.createElement('div');
+  recBar.className = 'rec-bar';
+  const trash = document.createElement('button'); trash.append(icon('trash'));
+  const time = document.createElement('span'); time.className = 'rec-time'; time.textContent = '0:00';
+  const mid = document.createElement('button'); mid.append(icon('pause'));
+  const send = document.createElement('button'); send.className = 'rec-send'; send.append(icon('send'));
+  recBar.append(trash, time, mid, send);
+  document.body.append(recBar);
+
+  recTimer = setInterval(() => {
+    if (recorder && recorder.media.state === 'recording') { recSecs++; time.textContent = fmtRec(recSecs); }
+  }, 1000);
+
+  trash.onclick = () => { stopPreview(); stopRecording(false); };
+  send.onclick = () => { stopPreview(); stopRecording(true); };
+
+  mid.onclick = () => {
+    if (!recorder) return;
+    if (recorder.media.state === 'recording') {
+      recorder.media.pause();
+      mid.innerHTML = ''; mid.append(icon('play'));
+      recBar.classList.add('paused');
+      // add resume button
+      if (!recBar.querySelector('.rec-resume')) {
+        const resume = document.createElement('button');
+        resume.className = 'rec-resume'; resume.append(icon('mic'));
+        resume.onclick = () => {
+          stopPreview();
+          recorder.media.resume();
+          mid.innerHTML = ''; mid.append(icon('pause'));
+          recBar.classList.remove('paused');
+          resume.remove();
+        };
+        recBar.insertBefore(resume, send);
+      }
+    } else if (recorder.media.state === 'paused') {
+      togglePreview(mid);
+    }
+  };
+}
+
+function togglePreview(mid) {
+  if (recPlaying) { stopPreview(); mid.innerHTML = ''; mid.append(icon('play')); return; }
+  const blob = new Blob(recorder.chunks, { type: recorder.media.mimeType || 'audio/webm' });
+  recAudio = new Audio(URL.createObjectURL(blob));
+  recPlaying = true;
+  mid.innerHTML = ''; mid.append(icon('pause'));
+  recAudio.onended = () => { recPlaying = false; mid.innerHTML = ''; mid.append(icon('play')); };
+  recAudio.play();
+}
+
+function stopPreview() {
+  if (recAudio) { recAudio.pause(); recAudio = null; }
+  recPlaying = false;
+}
+
+function hideRecBar() {
+  stopPreview();
+  if (recTimer) { clearInterval(recTimer); recTimer = null; }
+  if (recBar) { recBar.remove(); recBar = null; }
+}
+
+async function toggleRecording(chatId, button) {
+  if (recorder) return;
+  let stream;
+  try {
+stream = await openMicrophone();
+} catch (err) { toast(err.message); return; }
+const media = newRecorder(stream);  const chunks = [];
+  media.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+  media.onstop = async () => {
+    stream.getTracks().forEach(t => t.stop());
+    hideRecBar();
+    if (!media._send || !chunks.length) return;
+    const blob = new Blob(chunks, { type: media.mimeType || 'audio/webm' });
+    const ext = blob.type.includes('mp4') ? 'm4a' : blob.type.includes('ogg') ? 'ogg' : 'webm';
+    const file = new File([blob], `voice-${Date.now()}.${ext}`, { type: blob.type });
+    try {
+      const uploaded = await uploadMedia(file, () => {});
+      await sendMessage(chatId, { type: 'voice', media: uploaded, body: '' });
+    } catch (err) { toast(err.message); }
+  };
+  recorder = { media, chunks, chatId, get send() { return media._send; }, set send(v) { media._send = v; } };
+  media.start(250);
+  showRecBar(chatId);
 }
 
 function stopRecording(send) {
