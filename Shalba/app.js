@@ -315,8 +315,12 @@ function mediaElement(url, type, { zoom = true } = {}) {
 function pickFile(accept, getParams, sent) {
   const input = h('input', { type: 'file', accept });
   input.onchange = attempt(async () => {
-    const file = input.files[0];
+    let file = input.files[0];
     if (!file) return;
+        if (file.type.startsWith('video/')) {
+      file = await trimVideo(file);
+      if (!file) return;
+    }
     const params = getParams(file);
     if (!params) return;
     params.name = params.name || file.name;
@@ -327,6 +331,148 @@ function pickFile(accept, getParams, sent) {
     if (params.purpose !== 'message') await refresh();
   });
   input.click();
+}
+// Lets the person trim a video before it uploads. Resolves with the
+// trimmed file, the original file, or null if they cancel.
+function trimVideo(file) {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const video = document.createElement('video');
+    video.src = url;
+    video.controls = true;
+    video.playsInline = true;
+    video.style.width = '100%';
+
+    const status = document.createElement('p');
+    status.textContent = 'Loading video...';
+
+    const makeRange = (labelText) => {
+      const label = document.createElement('label');
+      label.style.display = 'block';
+      const input = document.createElement('input');
+      input.type = 'range';
+      input.min = '0';
+      input.step = '0.1';
+      input.style.width = '100%';
+      label.append(labelText, input);
+      return { label, input };
+    };
+
+    const start = makeRange('Start: 0.0s');
+    const end = makeRange('End: 0.0s');
+    let done = false;
+
+    const finish = (result) => {
+      if (done) return;
+      done = true;
+      clearInterval(closedCheck);
+      URL.revokeObjectURL(url);
+      closeModal();
+      resolve(result);
+    };
+
+    const closedCheck = setInterval(() => {
+      const layer = document.getElementById('modal-layer');
+      if (layer && !layer.children.length) finish(null);
+    }, 500);
+
+    const fmt = (s) => `${s.toFixed(1)}s`;
+
+    const sync = () => {
+      let s = Number(start.input.value);
+      let e = Number(end.input.value);
+      if (e - s < 0.5) {
+        if (document.activeElement === start.input) s = e - 0.5;
+        else e = s + 0.5;
+        start.input.value = s;
+        end.input.value = e;
+      }
+      start.label.firstChild.textContent = `Start: ${fmt(s)}`;
+      end.label.firstChild.textContent = `End: ${fmt(e)} (${fmt(e - s)} long)`;
+    };
+
+    start.input.oninput = () => { sync(); video.currentTime = Number(start.input.value); };
+    end.input.oninput = () => { sync(); video.currentTime = Number(end.input.value); };
+
+    video.onloadedmetadata = () => {
+      const d = video.duration;
+      start.input.max = d;
+      end.input.max = d;
+      start.input.value = 0;
+      end.input.value = d;
+      status.textContent = `Video is ${fmt(d)}. Drag Start and End, then trim.`;
+      sync();
+    };
+
+    const previewBtn = btn('Preview selection', () => {
+      video.currentTime = Number(start.input.value);
+      video.play();
+      const stop = () => {
+        if (video.currentTime >= Number(end.input.value)) {
+          video.pause();
+          video.removeEventListener('timeupdate', stop);
+        }
+      };
+      video.addEventListener('timeupdate', stop);
+    });
+
+    const trimBtn = btn('Trim and upload', async () => {
+      const s = Number(start.input.value);
+      const e = Number(end.input.value);
+      if (e - s >= video.duration - 0.05) return finish(file);
+
+      trimBtn.disabled = true;
+      previewBtn.disabled = true;
+      status.textContent = 'Trimming, keep this open...';
+
+      try {
+        video.pause();
+        video.currentTime = s;
+        await new Promise((r) => video.addEventListener('seeked', r, { once: true }));
+
+        const stream = video.captureStream();
+        const mime = ['video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm']
+          .find((m) => MediaRecorder.isTypeSupported(m));
+        const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+        const chunks = [];
+        recorder.ondataavailable = (ev) => ev.data.size && chunks.push(ev.data);
+        const stopped = new Promise((r) => recorder.onstop = r);
+
+        recorder.start(250);
+        await video.play();
+        await new Promise((r) => {
+          const check = () => {
+            if (video.currentTime >= e || video.ended) r();
+            else requestAnimationFrame(check);
+          };
+          check();
+        });
+        video.pause();
+        recorder.stop();
+        await stopped;
+
+        const type = recorder.mimeType || 'video/webm';
+        const ext = type.includes('mp4') ? 'mp4' : 'webm';
+        const name = file.name.replace(/\.[^.]+$/, '') + `-trimmed.${ext}`;
+        finish(new File(chunks, name, { type }));
+      } catch (err) {
+        status.textContent = 'Trimming failed on this browser. Use the full video instead.';
+        trimBtn.disabled = false;
+        previewBtn.disabled = false;
+      }
+    });
+
+    openModal(
+      video,
+      status,
+      start.label,
+      end.label,
+      previewBtn,
+      trimBtn,
+      btn('Use full video', () => finish(file)),
+      btn('Cancel', () => finish(null)),
+    );
+  });
 }
 
 function openModal(...content) {
@@ -745,7 +891,6 @@ function updateBadges() {
     if (count) button.append(badge(count));
   });
 }
-
 // ------------------------------------------------------------------ chats ---
 
 function preview(m) {
@@ -1211,8 +1356,7 @@ function composer({ input, tray, disappearAfter, attach, voice, send }) {
     h('div', { class: 'pill' },
       iconBtn('sticker', 'Stickers', () => { tray.hidden = !tray.hidden; if (!tray.hidden) input.blur(); }, 'quiet'),
       input,
-      chatWith && view === 'chats' && h('button', { type: 'button', class: 'snap', 'aria-label': 'Camera', onclick: () => snapPhoto(chatWith, disappearAfter) }, icon('camera')),
-      disappearAfter && clockButton(disappearAfter)),
+          disappearAfter && clockButton(disappearAfter)),
     voice,
     iconBtn('send', 'Send', send, `primary send-action`));
   if (!voice) box.classList.add('no-voice');
@@ -1227,6 +1371,15 @@ function composer({ input, tray, disappearAfter, attach, voice, send }) {
   box.classList.toggle('has-text', Boolean(input.value.trim()));
   input.addEventListener('input', () => box.classList.toggle('has-text', Boolean(input.value.trim())));
   input.addEventListener('focus', () => { tray.hidden = true; });
+    const growInput = () => {
+    input.style.height = 'auto';
+    const max = Math.round(window.innerHeight * 0.4);
+    input.style.maxHeight = `${max}px`;
+    input.style.height = `${Math.min(input.scrollHeight, max)}px`;
+    input.style.overflowY = input.scrollHeight > max ? 'auto' : 'hidden';
+  };
+  input.addEventListener('input', growInput);
+  requestAnimationFrame(growInput);
   input.addEventListener('paste', (e) => {
     const file = [...(e.clipboardData?.files || [])].find((f) => f.type.startsWith('image/'));
     if (!file) return; // ordinary text pastes as usual
