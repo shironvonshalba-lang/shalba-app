@@ -1995,7 +1995,9 @@ document.addEventListener('touchcancel', settleSwipe);
 // Cleans up the sound where the phone supports it; the others ignore these wishes.
 async function openMicrophone() {
   try {
-        audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: false, sampleRate: { ideal: 48000 }, channelCount: 1 },
+         return await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: false, sampleRate: { ideal: 48000 }, channelCount: 1 }
+    });
   } catch (error) {
     if (error.name === 'NotAllowedError') throw new Error('Allow the microphone in your browser settings to record.');
     return navigator.mediaDevices.getUserMedia({ audio: true });
