@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="760" viewBox="0 0 640 760" fill="none">
+  <defs>
+    <linearGradient id="cloud-fill" x1="0" y1="0" x2="0" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#b6c3d1" stop-opacity=".76"/>
+      <stop offset=".58" stop-color="#77899e" stop-opacity=".58"/>
+      <stop offset="1" stop-color="#52677f" stop-opacity=".68"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#d5dce3" stop-opacity=".68"/>
+      <stop offset="1" stop-color="#8294a8" stop-opacity=".16"/>
+    </linearGradient>
+    <g id="cloudShape">
+      <path d="M22 61C10 61 4 53 4 43c0-10 8-18 18-18 3-13 14-21 27-21 15 0 25 9 28 22 3-2 7-3 11-3 12 0 21 9 21 20 9 2 14 8 14 16 0 10-8 17-19 17H23C12 76 5 70 5 64" fill="url(#cloud-fill)" stroke="url(#rim)" stroke-width="3" stroke-linejoin="round"/>
+      <path d="M22 54c-5-7 0-15 8-17m9-14c5-8 15-10 22-4m7 31c4-8 13-9 19-4m-45 20c8 5 17 4 22-2m24 3c7 3 14 1 17-4" stroke="#d7dee6" stroke-opacity=".27" stroke-width="3" stroke-linecap="round"/>
+    </g>
+  </defs>
+  <g opacity=".66">
+    <use href="#cloudShape" transform="translate(30 34) scale(.6 .5946)"/>
+    <use href="#cloudShape" transform="translate(245 92) scale(.9667 .973)"/>
+    <use href="#cloudShape" transform="translate(472 38) scale(.6833 .6757)"/>
+    <use href="#cloudShape" transform="translate(116 208) scale(.7833 .7838)"/>
+    <use href="#cloudShape" transform="translate(390 236) scale(.5833 .5811)"/>
+    <use href="#cloudShape" transform="translate(28 354) scale(.9667 .973)"/>
+    <use href="#cloudShape" transform="translate(268 386) scale(.6833 .6757)"/>
+    <use href="#cloudShape" transform="translate(510 332) scale(.7833 .7838)"/>
+    <use href="#cloudShape" transform="translate(178 548) scale(.5833 .5811)"/>
+    <use href="#cloudShape" transform="translate(394 584) scale(.9667 .973)"/>
+    <use href="#cloudShape" transform="translate(44 666) scale(.6833 .6757)"/>
+    <use href="#cloudShape" transform="translate(548 638) scale(.5833 .5811)"/>
+  </g>
+  <g opacity=".32">
+    <use href="#cloudShape" transform="translate(120 102) scale(.4833 .4865)"/>
+    <use href="#cloudShape" transform="translate(470 170) scale(.45 .4459)"/>
+    <use href="#cloudShape" transform="translate(220 300) scale(.5 .5)"/>
+    <use href="#cloudShape" transform="translate(334 476) scale(.4333 .4324)"/>
+    <use href="#cloudShape" transform="translate(492 510) scale(.5333 .527)"/>
+    <use href="#cloudShape" transform="translate(272 690) scale(.4667 .4595)"/>
+  </g>
+</svg>
