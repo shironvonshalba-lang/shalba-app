@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#081b33">
+<title>Shalba</title>
+<style>
+  body { margin:0; min-height:100vh; display:grid; place-content:center; justify-items:center; gap:1.2rem; padding:1.5rem; text-align:center; font-family:ui-rounded,system-ui,sans-serif; color:#bccbda; background:linear-gradient(145deg,#0a2341,#061326 68%,#0a1c37); }
+  h1 { margin:0; font-size:3.6rem; color:#c8d6e5; }
+  div { display:flex; gap:.6rem; }
+  i { width:18px; height:18px; border-radius:50%; background:#3b8ad0; animation:hop .9s ease-in-out infinite; }
+  i:nth-child(2) { background:#8fa9c5; animation-delay:.15s; }
+  i:nth-child(3) { background:#3b8ad0; animation-delay:.3s; }
+  @keyframes hop { 50% { transform:translateY(-14px); } }
+</style>
+</head>
+<body>
+  <h1>Shalba</h1>
+  <div aria-hidden="true"><i></i><i></i><i></i></div>
+  <p id="status" role="status">Getting your chats ready…</p>
+  <script src="config.js"></script>
+  <script src="wait.js"></script>
+</body>
+</html>
